@@ -8,6 +8,7 @@ import {
 } from './types/common';
 import { env } from './config/env';
 import { adminRouter } from './routes/adminRoutes';
+import { authRouter } from './routes/authRoutes';
 import { packageRouter } from './routes/packageRoutes';
 import { createSuperAdminRouter } from './routes/superAdminRoutes';
 import { walletRouter } from './routes/walletRoutes';
@@ -51,6 +52,7 @@ export function createApp(options?: { onRulesUpdated?: (version: number) => void
     });
   });
 
+  app.use(`${env.API_PREFIX}/auth`, authRouter);
   app.use(`${env.API_PREFIX}/wallet`, walletRouter);
   app.use(`${env.API_PREFIX}/packages`, packageRouter);
   app.use(`${env.API_PREFIX}/admin`, adminRouter);

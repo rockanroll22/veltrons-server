@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { verifyMessage } from 'ethers';
+import { signAuthToken } from './jwtService';
 
 export interface WalletChallengeRecord {
   walletAddress: string;
@@ -11,12 +12,14 @@ export interface WalletChallengeRecord {
 }
 
 export interface VerifiedWalletSession {
+  token: string;
   userId: string;
   memberCode: string;
   referralCode: string;
   walletAddress: string;
   chainId: number;
   walletProvider: string;
+  userType: 'USER' | 'ACTIVE_PACKAGE_USER';
   verifiedAt: string;
 }
 
@@ -95,17 +98,32 @@ export function verifyWalletSignature(params: {
     existing.chainId = params.chainId;
     existing.walletProvider = params.walletProvider;
     existing.verifiedAt = new Date().toISOString();
+    existing.token = signAuthToken({
+      sub: existing.userId,
+      role: existing.userType,
+      memberCode: existing.memberCode,
+      walletAddress: existing.walletAddress,
+    });
     return existing;
   }
 
   const shortHex = normalizedAddress.slice(2, 8).toUpperCase();
+  const userId = crypto.randomUUID();
+  const memberCode = `VELT-${shortHex}`;
   const session: VerifiedWalletSession = {
-    userId: crypto.randomUUID(),
-    memberCode: `VELT-${shortHex}`,
+    token: signAuthToken({
+      sub: userId,
+      role: 'USER',
+      memberCode,
+      walletAddress: normalizedAddress,
+    }),
+    userId,
+    memberCode,
     referralCode: normalizedAddress,
     walletAddress: normalizedAddress,
     chainId: params.chainId,
     walletProvider: params.walletProvider,
+    userType: 'USER',
     verifiedAt: new Date().toISOString(),
   };
 

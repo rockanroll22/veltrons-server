@@ -76,27 +76,45 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
     expect(d3.excessToSalary).toBe(200);
   });
 
-  it('enforces RBAC for USER, ACTIVE_PACKAGE_USER, ADMIN, and SUPER_ADMIN', async () => {
+  it('enforces strict JWT RBAC: rejects unauthenticated/wrong-role access and allows Super Admin email/password login', async () => {
     const app = createApp();
 
-    // Non-Super-Admin roles must get 403 on /super-admin/rules
-    for (const role of ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN']) {
-      const forbidden = await request(app)
-        .get('/api/v1/super-admin/rules')
-        .set('x-user-role', role);
-      expect(forbidden.status).toBe(403);
-    }
+    // Unauthenticated request must return 401
+    const unauth = await request(app).get('/api/v1/super-admin/rules');
+    expect(unauth.status).toBe(401);
 
-    // ADMIN and SUPER_ADMIN can access /admin/overview
+    // Login as ADMIN (Employee) via email + password
+    const adminLogin = await request(app).post('/api/v1/auth/admin/login').send({
+      email: 'admin@veltrons.io',
+      password: 'Veltrons@Admin2026!',
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminToken = adminLogin.body.data.token as string;
+
+    // ADMIN can access /admin/overview
     const adminRes = await request(app)
       .get('/api/v1/admin/overview')
-      .set('x-user-role', 'ADMIN');
+      .set('Authorization', `Bearer ${adminToken}`);
     expect(adminRes.status).toBe(200);
+
+    // ADMIN CANNOT access /super-admin/rules (403 FORBIDDEN)
+    const adminForbidden = await request(app)
+      .get('/api/v1/super-admin/rules')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminForbidden.status).toBe(403);
+
+    // Login as SUPER_ADMIN via email + password
+    const superLogin = await request(app).post('/api/v1/auth/admin/login').send({
+      email: 'superadmin@veltrons.io',
+      password: 'Veltrons@Super2026!',
+    });
+    expect(superLogin.status).toBe(200);
+    const superToken = superLogin.body.data.token as string;
 
     // SUPER_ADMIN can read and dynamically update rules (e.g., 5% withdrawal commission)
     const getRes = await request(app)
       .get('/api/v1/super-admin/rules')
-      .set('x-user-role', 'SUPER_ADMIN');
+      .set('Authorization', `Bearer ${superToken}`);
     expect(getRes.status).toBe(200);
     expect(getRes.body.data.active.version).toBe(1);
 
@@ -107,7 +125,7 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
 
     const putRes = await request(app)
       .put('/api/v1/super-admin/rules')
-      .set('x-user-role', 'SUPER_ADMIN')
+      .set('Authorization', `Bearer ${superToken}`)
       .send({ config: updatedConfig, note: 'Enable 5% withdrawal commission' });
 
     expect(putRes.status).toBe(200);
@@ -121,12 +139,18 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
 
   it('rejects invalid percentage splits that do not sum to 100%', async () => {
     const app = createApp();
+    const superLogin = await request(app).post('/api/v1/auth/admin/login').send({
+      email: 'superadmin@veltrons.io',
+      password: 'Veltrons@Super2026!',
+    });
+    const superToken = superLogin.body.data.token as string;
+
     const invalidConfig = structuredClone(DEFAULT_BODH_RULE_CONFIG);
     invalidConfig.topupSplit.salaryWalletPct = 50; // 50 + 60 = 110%
 
     const res = await request(app)
       .put('/api/v1/super-admin/rules')
-      .set('x-user-role', 'SUPER_ADMIN')
+      .set('Authorization', `Bearer ${superToken}`)
       .send({ config: invalidConfig });
 
     expect(res.status).toBe(400);
