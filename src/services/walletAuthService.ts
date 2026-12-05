@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { verifyMessage } from 'ethers';
+import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import { signAuthToken } from './jwtService';
 
 export interface WalletChallengeRecord {
@@ -28,7 +29,10 @@ const memberStore = new Map<string, VerifiedWalletSession>();
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
-export function createWalletChallenge(walletAddress: string, chainId: number): WalletChallengeRecord {
+export async function createWalletChallenge(
+  walletAddress: string,
+  chainId: number
+): Promise<WalletChallengeRecord> {
   const normalizedAddress = walletAddress.toLowerCase();
   const nonce = crypto.randomBytes(16).toString('hex');
   const issuedAt = new Date();
@@ -53,19 +57,35 @@ export function createWalletChallenge(walletAddress: string, chainId: number): W
     consumedAt: null,
   };
 
-  challengeStore.set(nonce, record);
+  if (isDatabaseConfigured()) {
+    await prisma.walletChallenge.create({
+      data: {
+        walletAddress: normalizedAddress,
+        chainId,
+        nonce,
+        message,
+        expiresAt,
+      },
+    });
+  } else {
+    challengeStore.set(nonce, record);
+  }
+
   return record;
 }
 
-export function verifyWalletSignature(params: {
+export async function verifyWalletSignature(params: {
   walletAddress: string;
   chainId: number;
   nonce: string;
   signature: string;
   walletProvider: string;
-}): VerifiedWalletSession {
+}): Promise<VerifiedWalletSession> {
   const normalizedAddress = params.walletAddress.toLowerCase();
-  const challenge = challengeStore.get(params.nonce);
+
+  const challenge = isDatabaseConfigured()
+    ? await prisma.walletChallenge.findUnique({ where: { nonce: params.nonce } })
+    : challengeStore.get(params.nonce);
 
   if (!challenge) {
     throw new Error('INVALID_CHALLENGE');
@@ -91,13 +111,96 @@ export function verifyWalletSignature(params: {
     throw new Error('SIGNATURE_ADDRESS_MISMATCH');
   }
 
-  challenge.consumedAt = new Date();
+  const now = new Date();
+
+  if (isDatabaseConfigured()) {
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.walletChallenge.update({
+        where: { nonce: params.nonce },
+        data: { consumedAt: now },
+      });
+
+      const existingWallet = await tx.walletAddress.findUnique({
+        where: {
+          walletAddress_chainId: {
+            walletAddress: normalizedAddress,
+            chainId: params.chainId,
+          },
+        },
+        include: { user: true },
+      });
+
+      if (existingWallet) {
+        await tx.walletAddress.update({
+          where: { id: existingWallet.id },
+          data: {
+            walletProvider: params.walletProvider,
+            verificationStatus: 'VERIFIED',
+            verifiedAt: now,
+          },
+        });
+        return existingWallet.user;
+      }
+
+      const shortHex = normalizedAddress.slice(2, 8).toUpperCase();
+      const memberCode = `VELT-${shortHex}`;
+      const newUser = await tx.user.create({
+        data: {
+          memberCode,
+          referralCode: normalizedAddress,
+          email: `${normalizedAddress}@wallet.veltrons.io`,
+          passwordHash: 'WALLET_ONLY_AUTH',
+          status: 'ACTIVE',
+          walletAddresses: {
+            create: {
+              walletAddress: normalizedAddress,
+              chainId: params.chainId,
+              walletProvider: params.walletProvider,
+              verificationStatus: 'VERIFIED',
+              isPrimary: true,
+              verifiedAt: now,
+            },
+          },
+          wallets: {
+            createMany: {
+              data: [
+                { walletType: 'MAIN', currency: 'USDT', isSimulated: true },
+                { walletType: 'SALARY_QUALIFICATION', currency: 'USDT', isSimulated: true },
+              ],
+            },
+          },
+        },
+      });
+
+      return newUser;
+    });
+
+    return {
+      token: signAuthToken({
+        sub: result.id,
+        role: 'USER',
+        memberCode: result.memberCode,
+        walletAddress: normalizedAddress,
+      }),
+      userId: result.id,
+      memberCode: result.memberCode,
+      referralCode: result.referralCode,
+      walletAddress: normalizedAddress,
+      chainId: params.chainId,
+      walletProvider: params.walletProvider,
+      userType: 'USER',
+      verifiedAt: now.toISOString(),
+    };
+  }
+
+  // In-memory fallback for local tests without DATABASE_URL
+  challenge.consumedAt = now;
 
   const existing = memberStore.get(normalizedAddress);
   if (existing) {
     existing.chainId = params.chainId;
     existing.walletProvider = params.walletProvider;
-    existing.verifiedAt = new Date().toISOString();
+    existing.verifiedAt = now.toISOString();
     existing.token = signAuthToken({
       sub: existing.userId,
       role: existing.userType,
@@ -124,7 +227,7 @@ export function verifyWalletSignature(params: {
     chainId: params.chainId,
     walletProvider: params.walletProvider,
     userType: 'USER',
-    verifiedAt: new Date().toISOString(),
+    verifiedAt: now.toISOString(),
   };
 
   memberStore.set(normalizedAddress, session);

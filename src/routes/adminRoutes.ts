@@ -7,8 +7,8 @@ export const adminRouter = Router();
 
 adminRouter.use(requireUserType(['ADMIN', 'SUPER_ADMIN']));
 
-adminRouter.get('/overview', (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
-  const activeRule = getActiveRuleVersion();
+adminRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  const activeRule = await getActiveRuleVersion();
   res.json({
     success: true,
     data: {

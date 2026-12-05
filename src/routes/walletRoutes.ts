@@ -1,14 +1,14 @@
 import { Router, type Request, type Response } from 'express';
+import { createWalletChallenge, verifyWalletSignature } from '../services/walletAuthService';
 import {
   walletChallengeSchema,
   walletVerifySchema,
   type ApiResponse,
 } from '../types/common';
-import { createWalletChallenge, verifyWalletSignature } from '../services/walletAuthService';
 
 export const walletRouter = Router();
 
-walletRouter.post('/challenge', (req: Request, res: Response<ApiResponse>) => {
+walletRouter.post('/challenge', async (req: Request, res: Response<ApiResponse>) => {
   const parsed = walletChallengeSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -23,19 +23,33 @@ walletRouter.post('/challenge', (req: Request, res: Response<ApiResponse>) => {
     return;
   }
 
-  const challenge = createWalletChallenge(parsed.data.walletAddress, parsed.data.chainId);
-  res.json({
-    success: true,
-    data: {
-      nonce: challenge.nonce,
-      message: challenge.message,
-      expiresAt: challenge.expiresAt.toISOString(),
-    },
-    meta: { timestamp: new Date().toISOString() },
-  });
+  try {
+    const challenge = await createWalletChallenge(
+      parsed.data.walletAddress,
+      parsed.data.chainId
+    );
+    res.json({
+      success: true,
+      data: {
+        nonce: challenge.nonce,
+        message: challenge.message,
+        expiresAt: challenge.expiresAt.toISOString(),
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'CHALLENGE_CREATE_FAILED',
+        message: err instanceof Error ? err.message : 'Failed to create challenge',
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  }
 });
 
-walletRouter.post('/verify-signature', (req: Request, res: Response<ApiResponse>) => {
+walletRouter.post('/verify-signature', async (req: Request, res: Response<ApiResponse>) => {
   const parsed = walletVerifySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -51,7 +65,7 @@ walletRouter.post('/verify-signature', (req: Request, res: Response<ApiResponse>
   }
 
   try {
-    const session = verifyWalletSignature(parsed.data);
+    const session = await verifyWalletSignature(parsed.data);
     res.json({
       success: true,
       data: session,

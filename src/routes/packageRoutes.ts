@@ -74,8 +74,8 @@ const CATALOG_PACKAGES = [
   },
 ];
 
-packageRouter.get('/', (_req: Request, res: Response<ApiResponse>) => {
-  const { config } = getActiveRuleVersion();
+packageRouter.get('/', async (_req: Request, res: Response<ApiResponse>) => {
+  const { config } = await getActiveRuleVersion();
   res.json({
     success: true,
     data: {
@@ -91,7 +91,7 @@ packageRouter.get('/', (_req: Request, res: Response<ApiResponse>) => {
   });
 });
 
-packageRouter.post('/preview', (req: Request, res: Response<ApiResponse>) => {
+packageRouter.post('/preview', async (req: Request, res: Response<ApiResponse>) => {
   const parsed = previewTopupSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({
@@ -105,7 +105,7 @@ packageRouter.post('/preview', (req: Request, res: Response<ApiResponse>) => {
     return;
   }
 
-  const { config, version } = getActiveRuleVersion();
+  const { config, version } = await getActiveRuleVersion();
   const minRequired = parsed.data.isFirstActivation
     ? config.general.registrationMinUsdt
     : config.general.minTopupUsdt;

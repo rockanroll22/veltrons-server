@@ -1,6 +1,6 @@
 import { Router, type Response } from 'express';
-import { z } from 'zod';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
+import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import { requireUserType, type AuthenticatedRequest } from '../middleware/rbacMiddleware';
 import {
   applyDailyCapAndExcess,
@@ -74,20 +74,24 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
 
   router.use(requireUserType(['SUPER_ADMIN']));
 
-  router.get('/rules', (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  router.get('/rules', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    const [active, history] = await Promise.all([
+      getActiveRuleVersion(),
+      getRuleVersionHistory(),
+    ]);
     res.json({
       success: true,
       data: {
-        active: getActiveRuleVersion(),
-        history: getRuleVersionHistory(),
+        active,
+        history,
       },
       meta: { timestamp: new Date().toISOString() },
     });
   });
 
-  router.put('/rules', (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  router.put('/rules', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     try {
-      const updated = updateRuleConfig({
+      const updated = await updateRuleConfig({
         config: req.body?.config,
         updatedBy: req.actorId ?? 'SUPER_ADMIN',
         note: typeof req.body?.note === 'string' ? req.body.note : undefined,
@@ -122,7 +126,7 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     }
   });
 
-  router.post('/rules/simulate', (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  router.post('/rules/simulate', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     const parsed = simulateSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({
@@ -137,7 +141,7 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       return;
     }
 
-    const { config } = getActiveRuleVersion();
+    const { config } = await getActiveRuleVersion();
     const input = parsed.data;
 
     res.json({
@@ -161,11 +165,38 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     });
   });
 
-  router.get('/users', (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  router.get('/users', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    if (!isDatabaseConfigured()) {
+      res.json({
+        success: true,
+        data: {
+          users: managedUsers,
+          userTypes: ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN', 'SUPER_ADMIN'],
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const dbUsers = await prisma.user.findMany({
+      take: 50,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        walletAddresses: { take: 1 },
+      },
+    });
+
     res.json({
       success: true,
       data: {
-        users: managedUsers,
+        users: dbUsers.map((u) => ({
+          id: u.id,
+          memberCode: u.memberCode,
+          walletAddress: u.walletAddresses[0]?.walletAddress ?? u.referralCode,
+          userType: 'USER' as UserType,
+          activePackageUsdt: 0,
+          status: u.status,
+        })),
         userTypes: ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN', 'SUPER_ADMIN'],
       },
       meta: { timestamp: new Date().toISOString() },
