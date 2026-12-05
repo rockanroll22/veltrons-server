@@ -1,7 +1,15 @@
 import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { calculateTopupSplit } from '../services/rewardCalculatorService';
+import { getActiveRuleVersion } from '../services/ruleConfigService';
 import { INITIAL_BODH_RULE_CONFIG, type ApiResponse } from '../types/common';
 
 export const packageRouter = Router();
+
+const previewTopupSchema = z.object({
+  amountUsdt: z.coerce.number().positive(),
+  isFirstActivation: z.boolean().default(true),
+});
 
 const CATALOG_PACKAGES = [
   {
@@ -67,13 +75,59 @@ const CATALOG_PACKAGES = [
 ];
 
 packageRouter.get('/', (_req: Request, res: Response<ApiResponse>) => {
+  const { config } = getActiveRuleVersion();
   res.json({
     success: true,
     data: {
       simulationOnly: INITIAL_BODH_RULE_CONFIG.simulationOnly,
+      flexibleAmount: true,
+      registrationMinUsdt: config.general.registrationMinUsdt,
+      minTopupUsdt: config.general.minTopupUsdt,
       paymentToken: 'USDT (BEP-20)',
       chainId: 56,
       packages: CATALOG_PACKAGES,
+    },
+    meta: { timestamp: new Date().toISOString() },
+  });
+});
+
+packageRouter.post('/preview', (req: Request, res: Response<ApiResponse>) => {
+  const parsed = previewTopupSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Enter a valid USDT amount',
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+    return;
+  }
+
+  const { config, version } = getActiveRuleVersion();
+  const minRequired = parsed.data.isFirstActivation
+    ? config.general.registrationMinUsdt
+    : config.general.minTopupUsdt;
+
+  if (parsed.data.amountUsdt < minRequired) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'MIN_AMOUNT_NOT_MET',
+        message: `Minimum ${parsed.data.isFirstActivation ? 'activation' : 'top-up'} amount is $${minRequired} USDT`,
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+    return;
+  }
+
+  res.json({
+    success: true,
+    data: {
+      ruleVersion: version,
+      minRequiredUsdt: minRequired,
+      ...calculateTopupSplit(parsed.data.amountUsdt, config),
     },
     meta: { timestamp: new Date().toISOString() },
   });

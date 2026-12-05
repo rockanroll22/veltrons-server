@@ -25,6 +25,17 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
     expect(res.pools.diamondPool).toBe(4.5);
   });
 
+  it('calculates custom flexible top-up amount ($174) proportionally using 40:60 and pool percentages', () => {
+    const res = calculateTopupSplit(174, DEFAULT_BODH_RULE_CONFIG);
+    expect(res.salaryWallet).toBe(69.6);
+    expect(res.systemPool).toBe(104.4);
+    expect(res.pools.matching).toBe(31.32);
+    expect(res.pools.globalTeam).toBe(39.15);
+    expect(res.pools.levelIncome).toBe(15.66);
+    expect(res.pools.vipPool).toBe(10.44);
+    expect(res.pools.diamondPool).toBe(7.83);
+  });
+
   it('applies $1,000/day Normal Member cap with 60:40 excess split ($1,350 example)', () => {
     const res = applyDailyCapAndExcess(1350, 1000, DEFAULT_BODH_RULE_CONFIG);
     expect(res.mainWalletCredit).toBe(1000);
