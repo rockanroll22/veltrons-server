@@ -1,5 +1,5 @@
 [build]
-  command = "npx prisma generate && npx prisma db push --skip-generate && npm run build"
+  command = "npx prisma generate && DATABASE_URL=${NETLIFY_DATABASE_URL:-$DATABASE_URL} npx prisma db push --skip-generate && npm run build"
   publish = "dist"
   functions = "netlify/functions"
 

@@ -5,8 +5,12 @@ const globalForPrisma = globalThis as unknown as {
 };
 
 export function getDatabaseUrl(): string | undefined {
-  const url = process.env.DATABASE_URL || process.env.NETLIFY_DATABASE_URL;
-  return url && url.trim().length > 0 ? url.trim() : undefined;
+  const netlifyUrl = process.env.NETLIFY_DATABASE_URL?.trim();
+  if (netlifyUrl) return netlifyUrl;
+
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url || url.includes('user:password@host')) return undefined;
+  return url;
 }
 
 export function isDatabaseConfigured(): boolean {
