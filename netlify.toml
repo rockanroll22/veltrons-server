@@ -1,5 +1,6 @@
 [build]
   command = "npx prisma generate && npm run build"
+  publish = "dist"
   functions = "netlify/functions"
 
 [build.environment]
@@ -8,7 +9,6 @@
 
 [functions]
   node_bundler = "esbuild"
-  external_node_modules = ["@prisma/client", "prisma"]
 
 [[redirects]]
   from = "/*"
