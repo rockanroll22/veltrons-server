@@ -19,3 +19,4 @@ Standalone Node.js + Express + Prisma + TypeScript backend for the BODH platform
    - All routes (`/*`) redirect to `/.netlify/functions/api/:splat`
 4. Add environment variables from `.env.example` in **Netlify Site Settings → Environment variables** (especially `CORS_ORIGINS`, `DATABASE_URL`, `REWARD_ENGINE_SIMULATION_MODE`).
 5. Use your live Netlify URL (e.g. `https://your-bodh-api.netlify.app/api/v1`) as `NEXT_PUBLIC_API_URL` in `website` and `VITE_API_URL` in `dashboard`.
+# veltrons-server
