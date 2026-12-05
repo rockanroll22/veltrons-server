@@ -1,0 +1,124 @@
+import request from 'supertest';
+import { describe, expect, it } from 'vitest';
+import { createApp } from '../src/app';
+import {
+  applyDailyCapAndExcess,
+  calculateDiamondCombinedIncome,
+  calculateTopupSplit,
+  calculateWithdrawalPreview,
+} from '../src/services/rewardCalculatorService';
+import { DEFAULT_BODH_RULE_CONFIG } from '../src/types/rules';
+
+describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
+  it('splits $100 top-up into $40 Salary and $60 System across 5 pools', () => {
+    const res = calculateTopupSplit(100, DEFAULT_BODH_RULE_CONFIG);
+    expect(res.salaryWallet).toBe(40);
+    expect(res.systemPool).toBe(60);
+    expect(res.pools.matching).toBe(18);
+    expect(res.pools.globalTeam).toBe(22.5);
+    expect(res.pools.globalTeamSplit.uplineLevels).toBe(15);
+    expect(res.pools.globalTeamSplit.downlineLevels).toBe(15);
+    expect(res.pools.globalTeamSplit.uplinePool).toBe(11.25);
+    expect(res.pools.globalTeamSplit.downlinePool).toBe(11.25);
+    expect(res.pools.levelIncome).toBe(9);
+    expect(res.pools.vipPool).toBe(6);
+    expect(res.pools.diamondPool).toBe(4.5);
+  });
+
+  it('applies $1,000/day Normal Member cap with 60:40 excess split ($1,350 example)', () => {
+    const res = applyDailyCapAndExcess(1350, 1000, DEFAULT_BODH_RULE_CONFIG);
+    expect(res.mainWalletCredit).toBe(1000);
+    expect(res.excessAmount).toBe(350);
+    expect(res.excessToSystem).toBe(210);
+    expect(res.excessToSalary).toBe(140);
+  });
+
+  it('applies combined Diamond, Double Diamond, and Triple Diamond daily caps', () => {
+    const d1 = calculateDiamondCombinedIncome({
+      diamondPoolIncome: 1500,
+      otherEligibleIncome: 1000,
+      tier: 'DIAMOND',
+      config: DEFAULT_BODH_RULE_CONFIG,
+    });
+    expect(d1.mainWalletCredit).toBe(2000);
+    expect(d1.excessToSystem).toBe(300);
+    expect(d1.excessToSalary).toBe(200);
+
+    const d2 = calculateDiamondCombinedIncome({
+      diamondPoolIncome: 2000,
+      otherEligibleIncome: 1500,
+      tier: 'DOUBLE_DIAMOND',
+      config: DEFAULT_BODH_RULE_CONFIG,
+    });
+    expect(d2.mainWalletCredit).toBe(3000);
+    expect(d2.excessToSystem).toBe(300);
+    expect(d2.excessToSalary).toBe(200);
+
+    const d3 = calculateDiamondCombinedIncome({
+      diamondPoolIncome: 3000,
+      otherEligibleIncome: 1500,
+      tier: 'TRIPLE_DIAMOND',
+      config: DEFAULT_BODH_RULE_CONFIG,
+    });
+    expect(d3.mainWalletCredit).toBe(4000);
+    expect(d3.excessToSystem).toBe(300);
+    expect(d3.excessToSalary).toBe(200);
+  });
+
+  it('enforces RBAC for USER, ACTIVE_PACKAGE_USER, ADMIN, and SUPER_ADMIN', async () => {
+    const app = createApp();
+
+    // Non-Super-Admin roles must get 403 on /super-admin/rules
+    for (const role of ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN']) {
+      const forbidden = await request(app)
+        .get('/api/v1/super-admin/rules')
+        .set('x-user-role', role);
+      expect(forbidden.status).toBe(403);
+    }
+
+    // ADMIN and SUPER_ADMIN can access /admin/overview
+    const adminRes = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('x-user-role', 'ADMIN');
+    expect(adminRes.status).toBe(200);
+
+    // SUPER_ADMIN can read and dynamically update rules (e.g., 5% withdrawal commission)
+    const getRes = await request(app)
+      .get('/api/v1/super-admin/rules')
+      .set('x-user-role', 'SUPER_ADMIN');
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.data.active.version).toBe(1);
+
+    const updatedConfig = structuredClone(DEFAULT_BODH_RULE_CONFIG);
+    updatedConfig.general.withdrawalCommissionPct = 5;
+    updatedConfig.topupSplit.salaryWalletPct = 35;
+    updatedConfig.topupSplit.systemDistributionPct = 65;
+
+    const putRes = await request(app)
+      .put('/api/v1/super-admin/rules')
+      .set('x-user-role', 'SUPER_ADMIN')
+      .send({ config: updatedConfig, note: 'Enable 5% withdrawal commission' });
+
+    expect(putRes.status).toBe(200);
+    expect(putRes.body.data.version).toBe(2);
+    expect(putRes.body.data.config.general.withdrawalCommissionPct).toBe(5);
+
+    const withdrawPreview = calculateWithdrawalPreview(100, putRes.body.data.config);
+    expect(withdrawPreview.commissionUsdt).toBe(5);
+    expect(withdrawPreview.netPayoutUsdt).toBe(95);
+  });
+
+  it('rejects invalid percentage splits that do not sum to 100%', async () => {
+    const app = createApp();
+    const invalidConfig = structuredClone(DEFAULT_BODH_RULE_CONFIG);
+    invalidConfig.topupSplit.salaryWalletPct = 50; // 50 + 60 = 110%
+
+    const res = await request(app)
+      .put('/api/v1/super-admin/rules')
+      .set('x-user-role', 'SUPER_ADMIN')
+      .send({ config: invalidConfig });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('RULE_VALIDATION_ERROR');
+  });
+});
