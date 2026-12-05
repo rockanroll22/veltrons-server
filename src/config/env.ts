@@ -8,8 +8,8 @@ const envSchema = z.object({
   API_PORT: z.coerce.number().int().positive().default(4000),
   API_PREFIX: z.string().default('/api/v1'),
   CORS_ORIGINS: z.string().default('http://localhost:3000,http://localhost:5173'),
-  DATABASE_URL: z.string().default('postgresql://bodh_user:bodh_dev_password@localhost:5432/bodh_db?schema=public'),
-  REDIS_URL: z.string().default('redis://localhost:6379'),
+  DATABASE_URL: z.string().optional().default(''),
+  REDIS_URL: z.string().optional().default(''),
   REWARD_ENGINE_SIMULATION_MODE: z
     .string()
     .transform((v) => v !== 'false')
