@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import { requireUserType, type AuthenticatedRequest } from '../middleware/rbacMiddleware';
 import { verifyBscUsdtTransaction } from '../services/bscVerificationService';
-import { ensureUserWallets, postLedgerTransaction } from '../services/ledgerService';
+import {
+  ensureSystemPoolWallets,
+  ensureUserWallets,
+  postLedgerTransaction,
+} from '../services/ledgerService';
 import { calculateWithdrawalPreview } from '../services/rewardCalculatorService';
 import { getActiveRuleVersion } from '../services/ruleConfigService';
 import { processSimulatedTopup } from '../services/topupService';
@@ -284,6 +288,8 @@ memberRouter.get('/withdrawals', async (req: AuthenticatedRequest, res: Response
       data: {
         minWithdrawalUsdt: activeRule.config.general.minWithdrawalUsdt,
         withdrawalCommissionPct: activeRule.config.general.withdrawalCommissionPct,
+        withdrawalPayoutPct: activeRule.config.general.withdrawalPayoutPct,
+        withdrawalReinvestPct: activeRule.config.general.withdrawalReinvestPct,
         requests: [],
       },
       meta: { timestamp: new Date().toISOString() },
@@ -302,6 +308,8 @@ memberRouter.get('/withdrawals', async (req: AuthenticatedRequest, res: Response
     data: {
       minWithdrawalUsdt: activeRule.config.general.minWithdrawalUsdt,
       withdrawalCommissionPct: activeRule.config.general.withdrawalCommissionPct,
+      withdrawalPayoutPct: activeRule.config.general.withdrawalPayoutPct,
+      withdrawalReinvestPct: activeRule.config.general.withdrawalReinvestPct,
       requests: requests.map((r) => ({
         id: r.id,
         destinationWallet: r.destinationWallet,
@@ -366,7 +374,7 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
       const idempotencyKey = `WD-${req.actorId}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
       await postLedgerTransaction(tx, {
         eventType: 'WITHDRAWAL_REQUEST',
-        description: `Withdrawal request $${parsed.data.amountUsdt} USDT (fee $${preview.commissionUsdt})`,
+        description: `Withdrawal $${parsed.data.amountUsdt} USDT (${preview.payoutPct}% payout $${preview.netPayoutUsdt} / ${preview.reinvestPct}% reinvest $${preview.reinvestUsdt})`,
         idempotencyKey,
         isSimulated: config.simulationOnly,
         postings: [
@@ -374,12 +382,54 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
         ],
       });
 
+      if (preview.reinvestSplit && preview.reinvestUsdt > 0) {
+        const systemWallets = await ensureSystemPoolWallets(tx);
+        await postLedgerTransaction(tx, {
+          eventType: 'WITHDRAWAL_REINVEST_40_60',
+          description: `Auto-reinvest $${preview.reinvestUsdt} USDT (${config.topupSplit.salaryWalletPct}% Salary / ${config.topupSplit.systemDistributionPct}% System)`,
+          idempotencyKey: `${idempotencyKey}-REINVEST`,
+          isSimulated: config.simulationOnly,
+          postings: [
+            {
+              walletId: wallets.get('SALARY_QUALIFICATION')!,
+              direction: 'CREDIT',
+              amount: preview.reinvestSplit.salaryWallet,
+            },
+            {
+              walletId: systemWallets.get('MATCHING_POOL')!,
+              direction: 'CREDIT',
+              amount: preview.reinvestSplit.pools.matching,
+            },
+            {
+              walletId: systemWallets.get('GLOBAL_TEAM_POOL')!,
+              direction: 'CREDIT',
+              amount: preview.reinvestSplit.pools.globalTeam,
+            },
+            {
+              walletId: systemWallets.get('LEVEL_INCOME_POOL')!,
+              direction: 'CREDIT',
+              amount: preview.reinvestSplit.pools.levelIncome,
+            },
+            {
+              walletId: systemWallets.get('VIP_POOL')!,
+              direction: 'CREDIT',
+              amount: preview.reinvestSplit.pools.vipPool,
+            },
+            {
+              walletId: systemWallets.get('DIAMOND_POOL')!,
+              direction: 'CREDIT',
+              amount: preview.reinvestSplit.pools.diamondPool,
+            },
+          ],
+        });
+      }
+
       return tx.withdrawalRequest.create({
         data: {
           userId: req.actorId!,
           destinationWallet: parsed.data.destinationWallet.toLowerCase(),
           chainId: 56,
-          amountUsdt: parsed.data.amountUsdt,
+          amountUsdt: preview.netPayoutUsdt,
           feeUsdt: preview.commissionUsdt,
           status: 'REQUESTED',
           idempotencyKey,
@@ -391,9 +441,11 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
       success: true,
       data: {
         id: created.id,
-        amountUsdt: Number(created.amountUsdt),
-        feeUsdt: Number(created.feeUsdt),
+        requestedUsdt: preview.requestedUsdt,
         netPayoutUsdt: preview.netPayoutUsdt,
+        reinvestUsdt: preview.reinvestUsdt,
+        reinvestSplit: preview.reinvestSplit,
+        feeUsdt: Number(created.feeUsdt),
         status: created.status,
       },
       meta: { timestamp: new Date().toISOString() },

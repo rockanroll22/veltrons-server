@@ -24,6 +24,19 @@ const versionHistory: RuleVersionEntry[] = [
   },
 ];
 
+function parseRuleConfigWithDefaults(raw: unknown): BodhDynamicRuleConfig {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const merged = {
+    ...DEFAULT_BODH_RULE_CONFIG,
+    ...obj,
+    general: {
+      ...DEFAULT_BODH_RULE_CONFIG.general,
+      ...(obj.general && typeof obj.general === 'object' ? obj.general : {}),
+    },
+  };
+  return bodhDynamicRuleConfigSchema.parse(merged);
+}
+
 export async function getActiveRuleVersion(): Promise<RuleVersionEntry> {
   if (!isDatabaseConfigured()) {
     return versionHistory[versionHistory.length - 1];
@@ -55,7 +68,7 @@ export async function getActiveRuleVersion(): Promise<RuleVersionEntry> {
 
   return {
     version: latest.versionNumber,
-    config: bodhDynamicRuleConfigSchema.parse(latest.config),
+    config: parseRuleConfigWithDefaults(latest.config),
     updatedBy: latest.approvedById ?? 'SUPER_ADMIN',
     note: latest.name,
     updatedAt: latest.updatedAt.toISOString(),
@@ -79,7 +92,7 @@ export async function getRuleVersionHistory(): Promise<RuleVersionEntry[]> {
 
   return rows.map((row) => ({
     version: row.versionNumber,
-    config: bodhDynamicRuleConfigSchema.parse(row.config),
+    config: parseRuleConfigWithDefaults(row.config),
     updatedBy: row.approvedById ?? 'SUPER_ADMIN',
     note: row.name,
     updatedAt: row.updatedAt.toISOString(),

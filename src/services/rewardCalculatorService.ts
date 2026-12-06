@@ -89,14 +89,25 @@ export function calculateDiamondCombinedIncome(params: {
 
 export function calculateWithdrawalPreview(amountUsdt: number, config: BodhDynamicRuleConfig) {
   const eligible = amountUsdt >= config.general.minWithdrawalUsdt;
-  const commissionUsdt = round2((amountUsdt * config.general.withdrawalCommissionPct) / 100);
-  const netPayoutUsdt = round2(Math.max(0, amountUsdt - commissionUsdt));
+  const payoutGrossUsdt = round2((amountUsdt * config.general.withdrawalPayoutPct) / 100);
+  const commissionUsdt = round2(
+    (payoutGrossUsdt * config.general.withdrawalCommissionPct) / 100
+  );
+  const netPayoutUsdt = round2(Math.max(0, payoutGrossUsdt - commissionUsdt));
+  const reinvestUsdt = round2((amountUsdt * config.general.withdrawalReinvestPct) / 100);
+  const reinvestSplit = reinvestUsdt > 0 ? calculateTopupSplit(reinvestUsdt, config) : null;
+
   return {
     requestedUsdt: round2(amountUsdt),
     minWithdrawalUsdt: config.general.minWithdrawalUsdt,
     eligible,
+    payoutPct: config.general.withdrawalPayoutPct,
+    reinvestPct: config.general.withdrawalReinvestPct,
+    payoutGrossUsdt,
     commissionPct: config.general.withdrawalCommissionPct,
     commissionUsdt,
     netPayoutUsdt,
+    reinvestUsdt,
+    reinvestSplit,
   };
 }

@@ -134,8 +134,21 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
     expect(putRes.body.data.config.general.withdrawalCommissionPct).toBe(5);
 
     const withdrawPreview = calculateWithdrawalPreview(100, putRes.body.data.config);
-    expect(withdrawPreview.commissionUsdt).toBe(5);
-    expect(withdrawPreview.netPayoutUsdt).toBe(95);
+    expect(withdrawPreview.payoutGrossUsdt).toBe(50);
+    expect(withdrawPreview.commissionUsdt).toBe(2.5);
+    expect(withdrawPreview.netPayoutUsdt).toBe(47.5);
+    expect(withdrawPreview.reinvestUsdt).toBe(50);
+    expect(withdrawPreview.reinvestSplit?.salaryWallet).toBe(17.5);
+    expect(withdrawPreview.reinvestSplit?.systemPool).toBe(32.5);
+  });
+
+  it('splits $15 withdrawal into $7.50 payout (50%) + $7.50 auto-reinvest (40% Salary / 60% System)', () => {
+    const wd = calculateWithdrawalPreview(15, DEFAULT_BODH_RULE_CONFIG);
+    expect(wd.payoutGrossUsdt).toBe(7.5);
+    expect(wd.netPayoutUsdt).toBe(7.5);
+    expect(wd.reinvestUsdt).toBe(7.5);
+    expect(wd.reinvestSplit?.salaryWallet).toBe(3);
+    expect(wd.reinvestSplit?.systemPool).toBe(4.5);
   });
 
   it('rejects invalid percentage splits that do not sum to 100%', async () => {

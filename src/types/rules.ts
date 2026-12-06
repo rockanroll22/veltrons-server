@@ -46,6 +46,8 @@ export const bodhDynamicRuleConfigSchema = z
       minTopupUsdt: z.number().positive(),
       minWithdrawalUsdt: z.number().positive(),
       withdrawalCommissionPct: z.number().min(0).max(50),
+      withdrawalPayoutPct: z.number().min(1).max(100),
+      withdrawalReinvestPct: z.number().min(0).max(99),
       normalDailyMainWalletCapUsdt: z.number().positive(),
     }),
     topupSplit: z.object({
@@ -135,6 +137,14 @@ export const bodhDynamicRuleConfigSchema = z
         path: ['excessSplit'],
       });
     }
+    const wdSum = data.general.withdrawalPayoutPct + data.general.withdrawalReinvestPct;
+    if (Math.abs(wdSum - 100) > 0.001) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'withdrawalPayoutPct + withdrawalReinvestPct must sum to 100%',
+        path: ['general'],
+      });
+    }
   });
 
 export type BodhDynamicRuleConfig = z.infer<typeof bodhDynamicRuleConfigSchema>;
@@ -146,6 +156,8 @@ export const DEFAULT_BODH_RULE_CONFIG: BodhDynamicRuleConfig = {
     minTopupUsdt: 5,
     minWithdrawalUsdt: 5,
     withdrawalCommissionPct: 0,
+    withdrawalPayoutPct: 50,
+    withdrawalReinvestPct: 50,
     normalDailyMainWalletCapUsdt: 1000,
   },
   topupSplit: {
