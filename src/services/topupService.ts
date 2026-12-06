@@ -1,0 +1,236 @@
+import crypto from 'node:crypto';
+import { isDatabaseConfigured, prisma } from '../lib/prisma';
+import {
+  applyDailyCapAndExcess,
+  calculateTopupSplit,
+} from './rewardCalculatorService';
+import {
+  ensureSystemPoolWallets,
+  ensureUserWallets,
+  postLedgerTransaction,
+} from './ledgerService';
+import { getActiveRuleVersion } from './ruleConfigService';
+
+export async function processSimulatedTopup(params: {
+  userId: string;
+  amountUsdt: number;
+  txHash?: string;
+}) {
+  const activeRule = await getActiveRuleVersion();
+  const { config } = activeRule;
+
+  if (params.amountUsdt < config.general.minTopupUsdt) {
+    throw new Error(`MIN_TOPUP_${config.general.minTopupUsdt}`);
+  }
+
+  const split = calculateTopupSplit(params.amountUsdt, config);
+
+  if (!isDatabaseConfigured()) {
+    return {
+      orderNumber: `ORD-SIM-${Date.now()}`,
+      amountUsdt: params.amountUsdt,
+      ruleVersion: activeRule.version,
+      split,
+      levelCommissionsPosted: 0,
+      isSimulated: true,
+    };
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const userWallets = await ensureUserWallets(tx, params.userId);
+    const systemWallets = await ensureSystemPoolWallets(tx);
+    const salaryWalletId = userWallets.get('SALARY_QUALIFICATION')!;
+
+    const ruleRow = await tx.rewardRuleVersion.findFirst({
+      orderBy: { versionNumber: 'desc' },
+    });
+
+    const idempotencyKey = `TOPUP-${params.userId}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const orderNumber = `ORD-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    let pkg = await tx.package.findFirst({ where: { code: 'FLEXIBLE_TOPUP' } });
+    if (!pkg) {
+      pkg = await tx.package.create({
+        data: {
+          code: 'FLEXIBLE_TOPUP',
+          name: 'Flexible USDT Top-Up',
+          description: 'Dynamic custom-amount top-up on BNB Smart Chain (BEP-20 USDT)',
+          priceUsdt: 10,
+          isActive: true,
+        },
+      });
+    }
+
+    await tx.packageOrder.create({
+      data: {
+        orderNumber,
+        userId: params.userId,
+        packageId: pkg.id,
+        amountUsdt: params.amountUsdt,
+        chainId: 56,
+        status: 'CONFIRMED',
+        idempotencyKey,
+        confirmedAt: new Date(),
+      },
+    });
+
+    // 1. Post Double-Entry Ledger for Top-Up: 40% Salary Qualification + 60% System Pools
+    await postLedgerTransaction(tx, {
+      eventType: 'TOPUP_ALLOCATION',
+      description: `Top-up $${params.amountUsdt.toFixed(2)} USDT (${config.topupSplit.salaryWalletPct}% Salary / ${config.topupSplit.systemDistributionPct}% System)`,
+      idempotencyKey,
+      ruleVersionId: ruleRow?.id,
+      isSimulated: config.simulationOnly,
+      metadata: { orderNumber, txHash: params.txHash ?? null },
+      postings: [
+        { walletId: salaryWalletId, direction: 'CREDIT', amount: split.salaryWallet },
+        {
+          walletId: systemWallets.get('MATCHING_POOL')!,
+          direction: 'CREDIT',
+          amount: split.pools.matching,
+        },
+        {
+          walletId: systemWallets.get('GLOBAL_TEAM_POOL')!,
+          direction: 'CREDIT',
+          amount: split.pools.globalTeam,
+        },
+        {
+          walletId: systemWallets.get('LEVEL_INCOME_POOL')!,
+          direction: 'CREDIT',
+          amount: split.pools.levelIncome,
+        },
+        {
+          walletId: systemWallets.get('VIP_POOL')!,
+          direction: 'CREDIT',
+          amount: split.pools.vipPool,
+        },
+        {
+          walletId: systemWallets.get('DIAMOND_POOL')!,
+          direction: 'CREDIT',
+          amount: split.pools.diamondPool,
+        },
+      ],
+    });
+
+    // 2. Update Salary Qualification & 120-Day Salary Cycle
+    const updatedSalaryWallet = await tx.wallet.findUniqueOrThrow({
+      where: { id: salaryWalletId },
+    });
+    const salaryBalance = Number(updatedSalaryWallet.balance);
+    const qualifiedSlab = [...config.salaryCycle.slabs]
+      .reverse()
+      .find((s) => salaryBalance >= s.qualificationUsdt);
+
+    if (qualifiedSlab) {
+      await tx.salaryQualification.create({
+        data: {
+          userId: params.userId,
+          slabAmount: qualifiedSlab.qualificationUsdt,
+          dailySalary: qualifiedSlab.dailySalaryUsdt,
+          status: 'QUALIFIED',
+          qualifiedAt: new Date(),
+        },
+      });
+
+      const activeCycle = await tx.salaryCycle.findFirst({
+        where: { userId: params.userId, status: 'IN_PROGRESS' },
+      });
+      if (!activeCycle) {
+        const startsAt = new Date();
+        const endsAt = new Date(
+          startsAt.getTime() + config.salaryCycle.cycleDays * 24 * 60 * 60 * 1000
+        );
+        await tx.salaryCycle.create({
+          data: {
+            userId: params.userId,
+            cycleNumber: 1,
+            dailySalary: qualifiedSlab.dailySalaryUsdt,
+            durationDays: config.salaryCycle.cycleDays,
+            startsAt,
+            endsAt,
+            status: 'IN_PROGRESS',
+          },
+        });
+      }
+    }
+
+    // 3. Distribute L1–L9 Level Income up the Multi-Leg Upline Closure Table
+    const uplines = await tx.memberClosure.findMany({
+      where: {
+        descendantId: params.userId,
+        depth: { gte: 1, lte: 9 },
+      },
+      orderBy: { depth: 'asc' },
+    });
+
+    let levelCommissionsPosted = 0;
+    for (const link of uplines) {
+      const levelCfg = config.levelIncome.levels.find((l) => l.level === link.depth);
+      if (!levelCfg || levelCfg.ratePct <= 0) continue;
+
+      const directCount = await tx.referral.count({
+        where: { sponsorId: link.ancestorId },
+      });
+      const maxUnlocked =
+        directCount >= 3
+          ? config.levelIncome.directLegUnlock.threeLegsMaxLevel
+          : directCount >= 2
+            ? config.levelIncome.directLegUnlock.twoLegsMaxLevel
+            : directCount >= 1
+              ? config.levelIncome.directLegUnlock.oneLegMaxLevel
+              : 0;
+
+      if (link.depth > maxUnlocked) continue;
+
+      const grossLevel =
+        Math.round(((split.systemPool * levelCfg.ratePct) / 100) * 100) / 100;
+      if (grossLevel <= 0) continue;
+
+      const capped = applyDailyCapAndExcess(
+        grossLevel,
+        config.general.normalDailyMainWalletCapUsdt,
+        config
+      );
+
+      const sponsorWallets = await ensureUserWallets(tx, link.ancestorId);
+      await postLedgerTransaction(tx, {
+        eventType: 'LEVEL_INCOME',
+        description: `L${link.depth} Level Income (${levelCfg.ratePct}% of $${split.systemPool})`,
+        idempotencyKey: `${idempotencyKey}-L${link.depth}-${link.ancestorId}`,
+        ruleVersionId: ruleRow?.id,
+        isSimulated: config.simulationOnly,
+        postings: [
+          {
+            walletId: sponsorWallets.get('MAIN')!,
+            direction: 'CREDIT',
+            amount: capped.mainWalletCredit,
+          },
+        ],
+      });
+
+      if (ruleRow) {
+        await tx.incomeRecord.create({
+          data: {
+            userId: link.ancestorId,
+            ruleVersionId: ruleRow.id,
+            incomeType: `LEVEL_L${link.depth}`,
+            grossAmount: grossLevel,
+            netMainAmount: capped.mainWalletCredit,
+            isSimulated: config.simulationOnly,
+            metadata: { fromUserId: params.userId, orderNumber },
+          },
+        });
+      }
+      levelCommissionsPosted += 1;
+    }
+
+    return {
+      orderNumber,
+      amountUsdt: params.amountUsdt,
+      ruleVersion: activeRule.version,
+      split,
+      levelCommissionsPosted,
+      isSimulated: config.simulationOnly,
+    };
+  });
+}

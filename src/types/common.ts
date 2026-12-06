@@ -29,6 +29,7 @@ export const walletVerifySchema = z.object({
   nonce: z.string().min(8),
   signature: z.string().min(10),
   walletProvider: z.enum(['TOKENPOCKET', 'WALLETCONNECT', 'METAMASK']).default('TOKENPOCKET'),
+  referralCode: z.string().max(64).optional(),
 });
 
 export const SUPPORTED_NETWORKS = {

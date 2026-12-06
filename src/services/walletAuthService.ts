@@ -80,6 +80,7 @@ export async function verifyWalletSignature(params: {
   nonce: string;
   signature: string;
   walletProvider: string;
+  referralCode?: string;
 }): Promise<VerifiedWalletSession> {
   const normalizedAddress = params.walletAddress.toLowerCase();
 
@@ -171,6 +172,47 @@ export async function verifyWalletSignature(params: {
           },
         },
       });
+
+      // Multi-Leg Sponsor Referral + Closure Table (up to 30 levels, cycle-safe)
+      const rawRef = params.referralCode?.trim().toLowerCase();
+      if (rawRef && rawRef !== normalizedAddress && rawRef !== memberCode.toLowerCase()) {
+        const sponsor = await tx.user.findFirst({
+          where: {
+            OR: [
+              { referralCode: rawRef },
+              { memberCode: rawRef.toUpperCase() },
+            ],
+          },
+        });
+
+        if (sponsor && sponsor.id !== newUser.id) {
+          await tx.referral.create({
+            data: {
+              userId: newUser.id,
+              sponsorId: sponsor.id,
+              status: 'ACTIVE',
+            },
+          });
+
+          const sponsorAncestors = await tx.memberClosure.findMany({
+            where: { descendantId: sponsor.id, depth: { lt: 30 } },
+          });
+
+          const closureRows = [
+            { ancestorId: sponsor.id, descendantId: newUser.id, depth: 1 },
+            ...sponsorAncestors.map((a) => ({
+              ancestorId: a.ancestorId,
+              descendantId: newUser.id,
+              depth: a.depth + 1,
+            })),
+          ];
+
+          await tx.memberClosure.createMany({
+            data: closureRows,
+            skipDuplicates: true,
+          });
+        }
+      }
 
       return newUser;
     });

@@ -10,6 +10,7 @@ import { env } from './config/env';
 import { isDatabaseConfigured } from './lib/prisma';
 import { adminRouter } from './routes/adminRoutes';
 import { authRouter } from './routes/authRoutes';
+import { memberRouter } from './routes/memberRoutes';
 import { packageRouter } from './routes/packageRoutes';
 import { createSuperAdminRouter } from './routes/superAdminRoutes';
 import { walletRouter } from './routes/walletRoutes';
@@ -70,6 +71,7 @@ export function createApp(options?: { onRulesUpdated?: (version: number) => void
 
   app.use(`${env.API_PREFIX}/auth`, authRouter);
   app.use(`${env.API_PREFIX}/wallet`, walletRouter);
+  app.use(`${env.API_PREFIX}/members`, memberRouter);
   app.use(`${env.API_PREFIX}/packages`, packageRouter);
   app.use(`${env.API_PREFIX}/admin`, adminRouter);
   app.use(`${env.API_PREFIX}/super-admin`, createSuperAdminRouter(options?.onRulesUpdated));
