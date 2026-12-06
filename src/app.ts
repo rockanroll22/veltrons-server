@@ -26,11 +26,25 @@ export function createApp(options?: { onRulesUpdated?: (version: number) => void
   );
   app.use(express.json({ limit: '1mb' }));
 
+  app.get('/', (_req: Request, res: Response<ApiResponse>) => {
+    res.json({
+      success: true,
+      data: {
+        service: 'veltrons-api',
+        status: 'ok',
+        health: '/health',
+        apiPrefix: env.API_PREFIX,
+        databaseConfigured: isDatabaseConfigured(),
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  });
+
   app.get('/health', (_req: Request, res: Response<ApiResponse>) => {
     res.json({
       success: true,
       data: {
-        service: 'bodh-api',
+        service: 'veltrons-api',
         status: 'ok',
         environment: env.NODE_ENV,
         simulationMode: env.REWARD_ENGINE_SIMULATION_MODE,
@@ -44,7 +58,7 @@ export function createApp(options?: { onRulesUpdated?: (version: number) => void
     res.json({
       success: true,
       data: {
-        service: 'bodh-api',
+        service: 'veltrons-api',
         version: 'v1',
         status: 'ok',
         mlmStructure: INITIAL_BODH_RULE_CONFIG.mlmStructure,

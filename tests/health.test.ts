@@ -10,7 +10,7 @@ describe('BODH API Foundation', () => {
     const res = await request(app).get('/health');
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.service).toBe('bodh-api');
+    expect(res.body.data.service).toBe('veltrons-api');
     expect(res.body.data.simulationMode).toBe(true);
   });
 
