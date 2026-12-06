@@ -108,7 +108,7 @@ enum RuleVersionStatus {
 model User {
   id             String        @id @default(uuid()) @db.Uuid
   memberCode     String        @unique @map("member_code") @db.VarChar(32)
-  referralCode   String        @unique @map("referral_code") @db.VarChar(32)
+  referralCode   String        @unique @map("referral_code") @db.VarChar(64)
   email          String        @unique @db.VarChar(255)
   phone          String?       @db.VarChar(32)
   passwordHash   String        @map("password_hash") @db.Text

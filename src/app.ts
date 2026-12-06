@@ -7,6 +7,7 @@ import {
   type ApiResponse,
 } from './types/common';
 import { env } from './config/env';
+import { isDatabaseConfigured } from './lib/prisma';
 import { adminRouter } from './routes/adminRoutes';
 import { authRouter } from './routes/authRoutes';
 import { packageRouter } from './routes/packageRoutes';
@@ -33,6 +34,7 @@ export function createApp(options?: { onRulesUpdated?: (version: number) => void
         status: 'ok',
         environment: env.NODE_ENV,
         simulationMode: env.REWARD_ENGINE_SIMULATION_MODE,
+        databaseConfigured: isDatabaseConfigured(),
       },
       meta: { timestamp: new Date().toISOString() },
     });

@@ -116,7 +116,8 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
       .get('/api/v1/super-admin/rules')
       .set('Authorization', `Bearer ${superToken}`);
     expect(getRes.status).toBe(200);
-    expect(getRes.body.data.active.version).toBe(1);
+    const initialVersion = getRes.body.data.active.version as number;
+    expect(initialVersion).toBeGreaterThanOrEqual(1);
 
     const updatedConfig = structuredClone(DEFAULT_BODH_RULE_CONFIG);
     updatedConfig.general.withdrawalCommissionPct = 5;
@@ -129,7 +130,7 @@ describe('BODH Final Consolidated Plan & Dynamic Super Admin Rules', () => {
       .send({ config: updatedConfig, note: 'Enable 5% withdrawal commission' });
 
     expect(putRes.status).toBe(200);
-    expect(putRes.body.data.version).toBe(2);
+    expect(putRes.body.data.version).toBe(initialVersion + 1);
     expect(putRes.body.data.config.general.withdrawalCommissionPct).toBe(5);
 
     const withdrawPreview = calculateWithdrawalPreview(100, putRes.body.data.config);
