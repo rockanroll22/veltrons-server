@@ -11,8 +11,20 @@ export interface AuthTokenPayload {
   exp: number;
 }
 
-const JWT_SECRET =
-  process.env.JWT_ACCESS_SECRET || 'veltrons-dev-jwt-secret-change-in-production-32ch';
+const DEV_JWT_FALLBACK = 'veltrons-dev-jwt-secret-change-in-production-32ch';
+
+function getJwtSecret(): string {
+  const configured = process.env.JWT_ACCESS_SECRET;
+  if (process.env.NODE_ENV === 'production') {
+    if (!configured || configured.length < 32 || configured === DEV_JWT_FALLBACK) {
+      throw new Error('SECURITY_CONFIG_ERROR: JWT_ACCESS_SECRET must be set (>= 32 chars) in production');
+    }
+    return configured;
+  }
+  return configured || DEV_JWT_FALLBACK;
+}
+
+const JWT_SECRET = getJwtSecret();
 
 function base64UrlEncode(input: Buffer | string): string {
   return Buffer.from(input)

@@ -14,6 +14,10 @@ const envSchema = z.object({
     .string()
     .transform((v) => v !== 'false')
     .default('true'),
+  CRON_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => (v !== undefined ? v === 'true' : process.env.NODE_ENV === 'production')),
 });
 
 export const env = envSchema.parse(process.env);

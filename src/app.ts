@@ -8,6 +8,7 @@ import {
 } from './types/common';
 import { env } from './config/env';
 import { isDatabaseConfigured } from './lib/prisma';
+import { createRateLimiter } from './middleware/rateLimitMiddleware';
 import { adminRouter } from './routes/adminRoutes';
 import { authRouter } from './routes/authRoutes';
 import { memberRouter } from './routes/memberRoutes';
@@ -17,15 +18,54 @@ import { walletRouter } from './routes/walletRoutes';
 
 export function createApp(options?: { onRulesUpdated?: (version: number) => void }) {
   const app = express();
+  app.set('trust proxy', 1);
 
-  app.use(helmet());
+  const allowedOrigins = env.CORS_ORIGINS.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      hsts: { maxAge: 31536000, includeSubDomains: true },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    })
+  );
   app.use(
     cors({
-      origin: env.CORS_ORIGINS.split(',').map((origin) => origin.trim()),
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error('CORS_ORIGIN_NOT_ALLOWED'));
+      },
       credentials: true,
     })
   );
   app.use(express.json({ limit: '1mb' }));
+
+  const globalApiLimiter = createRateLimiter({
+    name: 'api',
+    windowMs: 60_000,
+    maxRequests: 120,
+  });
+  const authBruteForceLimiter = createRateLimiter({
+    name: 'auth-login',
+    windowMs: 15 * 60_000,
+    maxRequests: 5,
+  });
+  const financialActionLimiter = createRateLimiter({
+    name: 'financial-action',
+    windowMs: 60_000,
+    maxRequests: 20,
+  });
+
+  app.use(env.API_PREFIX, globalApiLimiter);
+  app.use(`${env.API_PREFIX}/auth/login`, authBruteForceLimiter);
+  app.use(`${env.API_PREFIX}/wallet`, financialActionLimiter);
+  app.use(`${env.API_PREFIX}/members/withdrawals`, financialActionLimiter);
 
   app.get('/', (_req: Request, res: Response<ApiResponse>) => {
     res.json({

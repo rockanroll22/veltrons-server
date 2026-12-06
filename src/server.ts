@@ -2,6 +2,29 @@ import http from 'node:http';
 import { Server } from 'socket.io';
 import { createApp } from './app';
 import { env } from './config/env';
+import { runDailyMidnightSettlement } from './services/dailySettlementService';
+
+function startMidnightSettlementScheduler() {
+  const scheduleNext = () => {
+    const now = new Date();
+    const nextMidnight = new Date(now);
+    nextMidnight.setHours(24, 0, 5, 0); // 12:00:05 AM local time
+    const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+
+    setTimeout(async () => {
+      try {
+        const summary = await runDailyMidnightSettlement();
+        console.log('[Cron 12:00 AM] Daily Settlement completed:', summary);
+      } catch (err) {
+        console.error('[Cron 12:00 AM] Daily Settlement failed:', err);
+      } finally {
+        scheduleNext();
+      }
+    }, delayMs).unref();
+  };
+
+  scheduleNext();
+}
 
 let io: Server;
 const app = createApp({
@@ -26,4 +49,10 @@ io.on('connection', (socket) => {
 
 server.listen(env.API_PORT, () => {
   console.log(`BODH API listening on port ${env.API_PORT} (${env.NODE_ENV})`);
+  if (env.CRON_ENABLED) {
+    startMidnightSettlementScheduler();
+    console.log('[Cron] 12:00 AM daily settlement scheduler enabled');
+  } else {
+    console.log('[Cron] Local scheduler disabled (set CRON_ENABLED=true to enable)');
+  }
 });

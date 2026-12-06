@@ -13,6 +13,10 @@ import {
   getRuleVersionHistory,
   updateRuleConfig,
 } from '../services/ruleConfigService';
+import {
+  getLastDailySettlementSummary,
+  runDailyMidnightSettlement,
+} from '../services/dailySettlementService';
 import type { ApiResponse } from '../types/common';
 import type { UserType } from '../types/rules';
 
@@ -201,6 +205,42 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       },
       meta: { timestamp: new Date().toISOString() },
     });
+  });
+
+  router.get('/settlement/status', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    const lastRun = await getLastDailySettlementSummary();
+    res.json({
+      success: true,
+      data: {
+        schedule: '12:00 AM Daily (Asia/Kolkata)',
+        lastRun,
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  });
+
+  router.post('/settlement/run', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    try {
+      const dateKey =
+        typeof req.body?.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.dateKey)
+          ? req.body.dateKey
+          : undefined;
+      const summary = await runDailyMidnightSettlement(dateKey);
+      res.json({
+        success: true,
+        data: summary,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: {
+          code: 'SETTLEMENT_FAILED',
+          message: err instanceof Error ? err.message : 'Daily settlement failed',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
   });
 
   return router;

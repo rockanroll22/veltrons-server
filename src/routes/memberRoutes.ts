@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
+import { acquireUserTransactionLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import { requireUserType, type AuthenticatedRequest } from '../middleware/rbacMiddleware';
 import { verifyBscUsdtTransaction } from '../services/bscVerificationService';
@@ -363,6 +364,7 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
 
   try {
     const created = await prisma.$transaction(async (tx) => {
+      await acquireUserTransactionLock(tx, req.actorId!);
       const wallets = await ensureUserWallets(tx, req.actorId!);
       const mainWalletId = wallets.get('MAIN')!;
       const mainWallet = await tx.wallet.findUniqueOrThrow({ where: { id: mainWalletId } });

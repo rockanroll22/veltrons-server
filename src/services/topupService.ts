@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { acquireUserTransactionLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import {
   applyDailyCapAndExcess,
@@ -37,6 +38,7 @@ export async function processSimulatedTopup(params: {
   }
 
   return prisma.$transaction(async (tx) => {
+    await acquireUserTransactionLock(tx, params.userId);
     const userWallets = await ensureUserWallets(tx, params.userId);
     const systemWallets = await ensureSystemPoolWallets(tx);
     const salaryWalletId = userWallets.get('SALARY_QUALIFICATION')!;
