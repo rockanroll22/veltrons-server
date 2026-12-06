@@ -63,7 +63,7 @@ export function createApp(options?: { onRulesUpdated?: (version: number) => void
   });
 
   app.use(env.API_PREFIX, globalApiLimiter);
-  app.use(`${env.API_PREFIX}/auth/login`, authBruteForceLimiter);
+  app.use(`${env.API_PREFIX}/auth/admin/login`, authBruteForceLimiter);
   app.use(`${env.API_PREFIX}/wallet`, financialActionLimiter);
   app.use(`${env.API_PREFIX}/members/withdrawals`, financialActionLimiter);
 

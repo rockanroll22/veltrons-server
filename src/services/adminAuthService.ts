@@ -21,13 +21,26 @@ const DEV_ADMIN_PASS = 'Veltrons@Admin2026!';
 
 function buildAdminAccounts(): AdminAccount[] {
   const isProd = process.env.NODE_ENV === 'production';
-  const superEmail = (process.env.SUPER_ADMIN_EMAIL || 'superadmin@veltrons.io').toLowerCase();
-  const superPassword = process.env.SUPER_ADMIN_PASSWORD || (isProd ? '' : DEV_SUPER_PASS);
-  const superSalt = process.env.SUPER_ADMIN_PASSWORD_SALT || 'veltrons-super-salt';
+  const isTest = process.env.NODE_ENV === 'test';
+  const superEmail = isTest
+    ? 'superadmin@veltrons.io'
+    : (process.env.SUPER_ADMIN_EMAIL || 'superadmin@veltrons.io').toLowerCase();
+  const superPassword = isTest
+    ? DEV_SUPER_PASS
+    : process.env.SUPER_ADMIN_PASSWORD || (isProd ? '' : DEV_SUPER_PASS);
+  const superSalt = isTest
+    ? 'veltrons-super-salt'
+    : process.env.SUPER_ADMIN_PASSWORD_SALT || 'veltrons-super-salt';
 
-  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@veltrons.io').toLowerCase();
-  const adminPassword = process.env.ADMIN_PASSWORD || (isProd ? '' : DEV_ADMIN_PASS);
-  const adminSalt = process.env.ADMIN_PASSWORD_SALT || 'veltrons-admin-salt';
+  const adminEmail = isTest
+    ? 'admin@veltrons.io'
+    : (process.env.ADMIN_EMAIL || 'admin@veltrons.io').toLowerCase();
+  const adminPassword = isTest
+    ? DEV_ADMIN_PASS
+    : process.env.ADMIN_PASSWORD || (isProd ? '' : DEV_ADMIN_PASS);
+  const adminSalt = isTest
+    ? 'veltrons-admin-salt'
+    : process.env.ADMIN_PASSWORD_SALT || 'veltrons-admin-salt';
 
   if (
     isProd &&
