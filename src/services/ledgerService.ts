@@ -11,23 +11,21 @@ const SYSTEM_POOL_TYPES: WalletType[] = [
 ];
 
 export async function ensureSystemPoolWallets(tx: Prisma.TransactionClient) {
+  const existing = await tx.wallet.findMany({
+    where: { userId: null, walletType: { in: SYSTEM_POOL_TYPES }, currency: 'USDT', isSimulated: true },
+  });
   const map = new Map<WalletType, string>();
+  for (const w of existing) {
+    map.set(w.walletType, w.id);
+  }
 
   for (const walletType of SYSTEM_POOL_TYPES) {
-    let wallet = await tx.wallet.findFirst({
-      where: { userId: null, walletType, currency: 'USDT', isSimulated: true },
-    });
-    if (!wallet) {
-      wallet = await tx.wallet.create({
-        data: {
-          userId: null,
-          walletType,
-          currency: 'USDT',
-          isSimulated: true,
-        },
+    if (!map.has(walletType)) {
+      const created = await tx.wallet.create({
+        data: { userId: null, walletType, currency: 'USDT', isSimulated: true },
       });
+      map.set(walletType, created.id);
     }
-    map.set(walletType, wallet.id);
   }
 
   return map;
@@ -35,23 +33,21 @@ export async function ensureSystemPoolWallets(tx: Prisma.TransactionClient) {
 
 export async function ensureUserWallets(tx: Prisma.TransactionClient, userId: string) {
   const types: WalletType[] = ['MAIN', 'SALARY_QUALIFICATION'];
+  const existing = await tx.wallet.findMany({
+    where: { userId, walletType: { in: types }, currency: 'USDT', isSimulated: true },
+  });
   const map = new Map<WalletType, string>();
+  for (const w of existing) {
+    map.set(w.walletType, w.id);
+  }
 
   for (const walletType of types) {
-    let wallet = await tx.wallet.findFirst({
-      where: { userId, walletType, currency: 'USDT', isSimulated: true },
-    });
-    if (!wallet) {
-      wallet = await tx.wallet.create({
-        data: {
-          userId,
-          walletType,
-          currency: 'USDT',
-          isSimulated: true,
-        },
+    if (!map.has(walletType)) {
+      const created = await tx.wallet.create({
+        data: { userId, walletType, currency: 'USDT', isSimulated: true },
       });
+      map.set(walletType, created.id);
     }
-    map.set(walletType, wallet.id);
   }
 
   return map;

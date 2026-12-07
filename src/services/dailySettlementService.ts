@@ -283,18 +283,24 @@ export async function runDailyMidnightSettlement(
       });
       let availableGlobalPool = Number(globalPoolWallet.balance);
 
-      const recentOrders = await tx.packageOrder.findMany({
-        where: { status: 'CONFIRMED' },
-        orderBy: { createdAt: 'asc' },
-        take: 250,
-      });
+      const [recentOrders, settledMarkers] = await Promise.all([
+        tx.packageOrder.findMany({
+          where: { status: 'CONFIRMED' },
+          orderBy: { createdAt: 'asc' },
+          take: 250,
+        }),
+        tx.ledgerTransaction.findMany({
+          where: { eventType: 'GLOBAL_TEAM_SETTLEMENT_MARKER' },
+          select: { idempotencyKey: true },
+        }),
+      ]);
+      const settledOrderMarkerSet = new Set(settledMarkers.map((m) => m.idempotencyKey));
+      const unsettledOrders = recentOrders
+        .filter((o) => !settledOrderMarkerSet.has(`GLOBAL-ORDER-SETTLED-${o.id}`))
+        .slice(0, 15);
 
-      for (const order of recentOrders) {
+      for (const order of unsettledOrders) {
         const orderMarkerKey = `GLOBAL-ORDER-SETTLED-${order.id}`;
-        const alreadySettled = await tx.ledgerTransaction.findUnique({
-          where: { idempotencyKey: orderMarkerKey },
-        });
-        if (alreadySettled) continue;
 
         const userIdx = globalIndexMap.get(order.userId);
         if (userIdx === undefined) continue;
@@ -668,7 +674,7 @@ export async function runDailyMidnightSettlement(
 
       return summary;
     },
-    { maxWait: 10000, timeout: 60000 }
+    { maxWait: 10000, timeout: 25000 }
   );
 }
 
