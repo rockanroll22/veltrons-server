@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { tryAcquireTransactionAdvisoryLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
@@ -9,7 +10,6 @@ import {
 import {
   ensureSystemPoolWallets,
   ensureUserWallets,
-  postLedgerTransaction,
 } from './ledgerService';
 import { getActiveRuleVersion } from './ruleConfigService';
 
@@ -70,10 +70,14 @@ async function creditDailyIncome(params: {
   ruleVersionId?: string;
   sourcePoolWalletId?: string;
   mainWalletId?: string;
+  mainWalletBalances?: Map<string, number>;
+  poolBalances?: Map<string, number>;
+  existingKeys?: Set<string>;
   config: BodhDynamicRuleConfig;
   metadata?: Record<string, unknown>;
 }): Promise<number> {
   if (params.grossAmount <= 0) return 0;
+  if (params.existingKeys?.has(params.idempotencyKey)) return 0;
 
   const capped = applyDailyCapAndExcess(
     params.grossAmount,
@@ -82,55 +86,94 @@ async function creditDailyIncome(params: {
   );
   if (capped.mainWalletCredit <= 0) return 0;
 
-  return prisma.$transaction(
-    async (tx) => {
-      const resolvedMainWalletId =
-        params.mainWalletId ?? (await ensureUserWallets(tx, params.userId)).get('MAIN')!;
-      const postings: { walletId: string; direction: 'CREDIT' | 'DEBIT'; amount: number }[] = [
-        {
-          walletId: resolvedMainWalletId,
-          direction: 'CREDIT',
-          amount: capped.mainWalletCredit,
-        },
-      ];
+  let resolvedMainWalletId = params.mainWalletId;
+  if (!resolvedMainWalletId) {
+    const wallets = await prisma.$transaction((tx) => ensureUserWallets(tx, params.userId));
+    resolvedMainWalletId = wallets.get('MAIN')!;
+  }
 
-      if (params.sourcePoolWalletId) {
-        postings.push({
-          walletId: params.sourcePoolWalletId,
-          direction: 'DEBIT',
-          amount: capped.mainWalletCredit,
-        });
-      }
+  const prevMainBal = params.mainWalletBalances?.get(resolvedMainWalletId) ?? 0;
+  const nextMainBal = round2(prevMainBal + capped.mainWalletCredit);
+  params.mainWalletBalances?.set(resolvedMainWalletId, nextMainBal);
 
-      const posted = await postLedgerTransaction(tx, {
+  const entriesData: {
+    walletId: string;
+    direction: 'CREDIT' | 'DEBIT';
+    amount: number;
+    balanceAfter: number;
+  }[] = [
+    {
+      walletId: resolvedMainWalletId,
+      direction: 'CREDIT',
+      amount: capped.mainWalletCredit,
+      balanceAfter: nextMainBal,
+    },
+  ];
+
+  const ops: Prisma.PrismaPromise<unknown>[] = [
+    prisma.wallet.update({
+      where: { id: resolvedMainWalletId },
+      data: { balance: { increment: capped.mainWalletCredit } },
+    }),
+  ];
+
+  if (params.sourcePoolWalletId) {
+    const prevPoolBal = params.poolBalances?.get(params.sourcePoolWalletId) ?? 0;
+    const nextPoolBal = round2(Math.max(0, prevPoolBal - capped.mainWalletCredit));
+    params.poolBalances?.set(params.sourcePoolWalletId, nextPoolBal);
+    entriesData.push({
+      walletId: params.sourcePoolWalletId,
+      direction: 'DEBIT',
+      amount: capped.mainWalletCredit,
+      balanceAfter: nextPoolBal,
+    });
+    ops.push(
+      prisma.wallet.update({
+        where: { id: params.sourcePoolWalletId },
+        data: { balance: { decrement: capped.mainWalletCredit } },
+      })
+    );
+  }
+
+  ops.push(
+    prisma.ledgerTransaction.create({
+      data: {
+        reference: `TXN-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        idempotencyKey: params.idempotencyKey,
         eventType: params.eventType,
         description: params.description,
-        idempotencyKey: params.idempotencyKey,
         ruleVersionId: params.ruleVersionId,
         isSimulated: params.config.simulationOnly,
-        postings,
-        metadata: params.metadata,
-      });
-      if (!posted) return 0;
-
-      if (params.ruleVersionId) {
-        await tx.incomeRecord.create({
-          data: {
-            userId: params.userId,
-            ruleVersionId: params.ruleVersionId,
-            incomeType: params.incomeType,
-            grossAmount: params.grossAmount,
-            netMainAmount: capped.mainWalletCredit,
-            isSimulated: params.config.simulationOnly,
-            metadata: (params.metadata ?? {}) as Prisma.InputJsonValue,
-          },
-        });
-      }
-
-      return capped.mainWalletCredit;
-    },
-    { maxWait: 5000, timeout: 10000 }
+        metadata: (params.metadata ?? {}) as Prisma.InputJsonValue,
+        entries: { create: entriesData },
+      },
+    })
   );
+
+  if (params.ruleVersionId) {
+    ops.push(
+      prisma.incomeRecord.create({
+        data: {
+          userId: params.userId,
+          ruleVersionId: params.ruleVersionId,
+          incomeType: params.incomeType,
+          grossAmount: params.grossAmount,
+          netMainAmount: capped.mainWalletCredit,
+          isSimulated: params.config.simulationOnly,
+          metadata: (params.metadata ?? {}) as Prisma.InputJsonValue,
+        },
+      })
+    );
+  }
+
+  try {
+    await prisma.$transaction(ops);
+    params.existingKeys?.add(params.idempotencyKey);
+    return capped.mainWalletCredit;
+  } catch {
+    // Unique constraint on idempotencyKey -> already credited
+    return 0;
+  }
 }
 
 function hasSubtreeSalaryAchiever(
@@ -265,14 +308,18 @@ export async function runDailyMidnightSettlement(
     childrenMap.set(r.sponsorId, list);
   }
 
-  const [salaryWallets, mainWallets] = await Promise.all([
+  const [salaryWallets, mainWallets, poolWallets] = await Promise.all([
     prisma.wallet.findMany({
       where: { walletType: 'SALARY_QUALIFICATION', userId: { not: null } },
       select: { userId: true, balance: true },
     }),
     prisma.wallet.findMany({
       where: { walletType: 'MAIN', userId: { not: null }, isSimulated: true },
-      select: { id: true, userId: true },
+      select: { id: true, userId: true, balance: true },
+    }),
+    prisma.wallet.findMany({
+      where: { userId: null, isSimulated: true },
+      select: { id: true, balance: true },
     }),
   ]);
   const salaryQualMap = new Map<string, number>();
@@ -280,8 +327,14 @@ export async function runDailyMidnightSettlement(
     if (w.userId) salaryQualMap.set(w.userId, Number(w.balance));
   }
   const mainWalletMap = new Map<string, string>();
+  const mainWalletBalances = new Map<string, number>();
   for (const w of mainWallets) {
     if (w.userId) mainWalletMap.set(w.userId, w.id);
+    mainWalletBalances.set(w.id, Number(w.balance));
+  }
+  const poolBalances = new Map<string, number>();
+  for (const w of poolWallets) {
+    poolBalances.set(w.id, Number(w.balance));
   }
 
   // ------------------------------------------------------------------
@@ -344,6 +397,8 @@ export async function runDailyMidnightSettlement(
         ruleVersionId,
         sourcePoolWalletId: globalPoolWalletId,
         mainWalletId: mainWalletMap.get(seatUserId),
+        mainWalletBalances,
+        poolBalances,
         config,
         metadata: { dateKey, orderId: order.id, orderNumber: order.orderNumber },
       });
@@ -436,6 +491,7 @@ export async function runDailyMidnightSettlement(
       idempotencyKey: `SALARY-${dateKey}-${cycle.userId}`,
       ruleVersionId,
       mainWalletId: mainWalletMap.get(cycle.userId),
+      mainWalletBalances,
       config,
       metadata: { dateKey, cycleId: cycle.id, cycleNumber: cycle.cycleNumber },
     });
@@ -475,6 +531,8 @@ export async function runDailyMidnightSettlement(
           ruleVersionId,
           sourcePoolWalletId: matchingPoolWalletId,
           mainWalletId: mainWalletMap.get(q.id),
+          mainWalletBalances,
+          poolBalances,
           config,
           metadata: { dateKey, directLegs: childrenMap.get(q.id)?.length ?? 0 },
         });
@@ -554,6 +612,8 @@ export async function runDailyMidnightSettlement(
         ruleVersionId,
         sourcePoolWalletId: vipPoolWalletId,
         mainWalletId: mainWalletMap.get(v.userId),
+        mainWalletBalances,
+        poolBalances,
         config,
         metadata: { dateKey, vipLevel: v.level },
       });
@@ -632,6 +692,8 @@ export async function runDailyMidnightSettlement(
         ruleVersionId,
         sourcePoolWalletId: diamondPoolWalletId,
         mainWalletId: mainWalletMap.get(d.userId),
+        mainWalletBalances,
+        poolBalances,
         config,
         metadata: { dateKey, diamondTier: d.tier },
       });
