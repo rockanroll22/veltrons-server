@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
-import { tryAcquireTransactionAdvisoryLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import type { BodhDynamicRuleConfig } from '../types/rules';
 import {
@@ -110,13 +109,6 @@ async function creditDailyIncome(params: {
     },
   ];
 
-  const ops: Prisma.PrismaPromise<unknown>[] = [
-    prisma.wallet.update({
-      where: { id: resolvedMainWalletId },
-      data: { balance: { increment: capped.mainWalletCredit } },
-    }),
-  ];
-
   if (params.sourcePoolWalletId) {
     const prevPoolBal = params.poolBalances?.get(params.sourcePoolWalletId) ?? 0;
     const nextPoolBal = round2(Math.max(0, prevPoolBal - capped.mainWalletCredit));
@@ -127,16 +119,10 @@ async function creditDailyIncome(params: {
       amount: capped.mainWalletCredit,
       balanceAfter: nextPoolBal,
     });
-    ops.push(
-      prisma.wallet.update({
-        where: { id: params.sourcePoolWalletId },
-        data: { balance: { decrement: capped.mainWalletCredit } },
-      })
-    );
   }
 
-  ops.push(
-    prisma.ledgerTransaction.create({
+  try {
+    await prisma.ledgerTransaction.create({
       data: {
         reference: `TXN-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         idempotencyKey: params.idempotencyKey,
@@ -147,11 +133,30 @@ async function creditDailyIncome(params: {
         metadata: (params.metadata ?? {}) as Prisma.InputJsonValue,
         entries: { create: entriesData },
       },
-    })
-  );
+    });
+  } catch {
+    // Unique constraint on idempotencyKey -> already credited
+    return 0;
+  }
+
+  const updates: Promise<unknown>[] = [
+    prisma.wallet.update({
+      where: { id: resolvedMainWalletId },
+      data: { balance: { increment: capped.mainWalletCredit } },
+    }),
+  ];
+
+  if (params.sourcePoolWalletId) {
+    updates.push(
+      prisma.wallet.update({
+        where: { id: params.sourcePoolWalletId },
+        data: { balance: { decrement: capped.mainWalletCredit } },
+      })
+    );
+  }
 
   if (params.ruleVersionId) {
-    ops.push(
+    updates.push(
       prisma.incomeRecord.create({
         data: {
           userId: params.userId,
@@ -166,14 +171,9 @@ async function creditDailyIncome(params: {
     );
   }
 
-  try {
-    await prisma.$transaction(ops);
-    params.existingKeys?.add(params.idempotencyKey);
-    return capped.mainWalletCredit;
-  } catch {
-    // Unique constraint on idempotencyKey -> already credited
-    return 0;
-  }
+  await Promise.all(updates);
+  params.existingKeys?.add(params.idempotencyKey);
+  return capped.mainWalletCredit;
 }
 
 function hasSubtreeSalaryAchiever(
@@ -221,24 +221,19 @@ export async function runDailyMidnightSettlement(
   }
 
   const cronSettingKey = `cron_lock:daily_settlement:${dateKey}`;
-  const lockCheck = await prisma.$transaction(async (tx) => {
-    const acquired = await tryAcquireTransactionAdvisoryLock(tx, `daily_settlement:${dateKey}`);
-    if (!acquired) return { skip: 'CONCURRENT_CRON_LOCK_HELD' as const };
-
-    const existingCronLock = await tx.systemSetting.findUnique({ where: { key: cronSettingKey } });
-    const lockVal = existingCronLock?.value as { status?: string; startedAt?: string } | null;
-    if (lockVal?.status === 'COMPLETED') {
-      return { skip: 'ALREADY_SETTLED_FOR_DATE' as const };
-    }
-    if (
-      lockVal?.status === 'RUNNING' &&
-      lockVal.startedAt &&
-      Date.now() - new Date(lockVal.startedAt).getTime() < 45_000
-    ) {
-      return { skip: 'CONCURRENT_CRON_LOCK_HELD' as const };
-    }
-
-    await tx.systemSetting.upsert({
+  const existingCronLock = await prisma.systemSetting.findUnique({ where: { key: cronSettingKey } });
+  const lockVal = existingCronLock?.value as { status?: string; startedAt?: string } | null;
+  let lockSkip: 'ALREADY_SETTLED_FOR_DATE' | 'CONCURRENT_CRON_LOCK_HELD' | null = null;
+  if (lockVal?.status === 'COMPLETED') {
+    lockSkip = 'ALREADY_SETTLED_FOR_DATE';
+  } else if (
+    lockVal?.status === 'RUNNING' &&
+    lockVal.startedAt &&
+    Date.now() - new Date(lockVal.startedAt).getTime() < 45_000
+  ) {
+    lockSkip = 'CONCURRENT_CRON_LOCK_HELD';
+  } else {
+    await prisma.systemSetting.upsert({
       where: { key: cronSettingKey },
       update: {
         value: { status: 'RUNNING', startedAt: new Date().toISOString() },
@@ -250,8 +245,8 @@ export async function runDailyMidnightSettlement(
         description: `Duplicate cron guard for ${dateKey}`,
       },
     });
-    return { skip: null };
-  });
+  }
+  const lockCheck = { skip: lockSkip };
 
   if (lockCheck.skip) {
     return {
