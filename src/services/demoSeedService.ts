@@ -184,7 +184,7 @@ async function upsertDemoUserWithDate(
     }
 
     return user;
-  });
+  }, { maxWait: 10000, timeout: 30000 });
 }
 
 async function performDemoWithdrawal(userId: string, amountUsdt: number, walletAddress: string, keySuffix: string) {
@@ -240,7 +240,7 @@ async function performDemoWithdrawal(userId: string, amountUsdt: number, walletA
       },
     });
     return true;
-  });
+  }, { maxWait: 10000, timeout: 30000 });
 }
 
 export async function seedDemo20DaysInDatabase() {

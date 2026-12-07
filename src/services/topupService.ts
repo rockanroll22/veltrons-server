@@ -271,5 +271,5 @@ export async function processSimulatedTopup(params: {
       levelCommissionsPosted,
       isSimulated: config.simulationOnly,
     };
-  });
+  }, { maxWait: 10000, timeout: 30000 });
 }
