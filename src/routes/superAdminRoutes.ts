@@ -244,9 +244,11 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     }
   });
 
-  router.post('/demo/seed-20-days', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  router.post('/demo/seed-20-days', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     try {
-      const result = await seedDemo20DaysInDatabase();
+      const startDay = Number(req.body?.startDay) || 1;
+      const endDay = Number(req.body?.endDay) || 20;
+      const result = await seedDemo20DaysInDatabase(startDay, endDay);
       res.json({
         success: true,
         data: result,

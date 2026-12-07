@@ -243,7 +243,7 @@ async function performDemoWithdrawal(userId: string, amountUsdt: number, walletA
   }, { maxWait: 10000, timeout: 30000 });
 }
 
-export async function seedDemo20DaysInDatabase() {
+export async function seedDemo20DaysInDatabase(startDay = 1, endDay = 20) {
   if (!isDatabaseConfigured()) {
     throw new Error('DATABASE_REQUIRED_FOR_DEMO_SEED');
   }
@@ -253,47 +253,58 @@ export async function seedDemo20DaysInDatabase() {
     throw new Error('DEMO_SEED_DISABLED_IN_LIVE_MODE');
   }
 
-  const alreadySeeded = await prisma.user.count({
+  const existingDemoUsers = await prisma.user.findMany({
     where: { memberCode: { startsWith: 'VELT-DEMO' } },
+    include: { walletAddresses: { take: 1 } },
   });
 
   const userMap = new Map<string, { id: string; walletAddress: string }>();
+  for (const u of existingDemoUsers) {
+    userMap.set(u.memberCode, {
+      id: u.id,
+      walletAddress: u.walletAddresses[0]?.walletAddress ?? u.referralCode,
+    });
+  }
+
   const now = new Date();
   const days = 20;
+  const fromDay = Math.max(1, Math.min(days, startDay));
+  const toDay = Math.max(fromDay, Math.min(days, endDay));
 
   let totalTopupsPosted = 0;
   let totalWithdrawalsPosted = 0;
   let settlementDaysExecuted = 0;
 
-  if (alreadySeeded < 10) {
-    for (let day = 1; day <= days; day++) {
-      const dayDate = new Date(now.getTime() - (days - day) * 24 * 60 * 60 * 1000);
-      const dateKey = getSettlementDateKey(dayDate);
+  for (let day = fromDay; day <= toDay; day++) {
+    const dayDate = new Date(now.getTime() - (days - day) * 24 * 60 * 60 * 1000);
+    const dateKey = getSettlementDateKey(dayDate);
 
-      // 1. New demo users joining on this day
-      const joiningToday = DEMO_USER_BLUEPRINTS.filter((b) => b.joinDay === day);
-      for (const bp of joiningToday) {
-        const sponsorId = bp.sponsorCode ? userMap.get(bp.sponsorCode)?.id ?? null : null;
-        const user = await upsertDemoUserWithDate(bp, dayDate, sponsorId);
-        userMap.set(bp.memberCode, { id: user.id, walletAddress: bp.walletAddress });
+    // 1. New demo users joining on this day
+    const joiningToday = DEMO_USER_BLUEPRINTS.filter((b) => b.joinDay === day);
+    for (const bp of joiningToday) {
+      const sponsorId = bp.sponsorCode ? userMap.get(bp.sponsorCode)?.id ?? null : null;
+      const user = await upsertDemoUserWithDate(bp, dayDate, sponsorId);
+      userMap.set(bp.memberCode, { id: user.id, walletAddress: bp.walletAddress });
 
-        // Activate their initial package
-        const existingOrders = await prisma.packageOrder.count({ where: { userId: user.id } });
-        if (existingOrders === 0) {
-          await processSimulatedTopup({
-            userId: user.id,
-            amountUsdt: bp.initialAmountUsdt,
-            txHash: `0xdemo${bp.index.toString().padStart(2, '0')}day${day.toString().padStart(2, '0')}${crypto.randomBytes(4).toString('hex')}`,
-          });
-          totalTopupsPosted += 1;
-        }
+      // Activate their initial package
+      const existingOrders = await prisma.packageOrder.count({ where: { userId: user.id } });
+      if (existingOrders === 0) {
+        await processSimulatedTopup({
+          userId: user.id,
+          amountUsdt: bp.initialAmountUsdt,
+          txHash: `0xdemo${bp.index.toString().padStart(2, '0')}day${day.toString().padStart(2, '0')}${crypto.randomBytes(4).toString('hex')}`,
+        });
+        totalTopupsPosted += 1;
       }
+    }
 
-      // 2. Upgrades on scheduled day
-      const upgradingToday = DEMO_USER_BLUEPRINTS.filter((b) => b.upgradeDay === day);
-      for (const bp of upgradingToday) {
-        const u = userMap.get(bp.memberCode);
-        if (u && bp.upgradeAmountUsdt) {
+    // 2. Upgrades on scheduled day
+    const upgradingToday = DEMO_USER_BLUEPRINTS.filter((b) => b.upgradeDay === day);
+    for (const bp of upgradingToday) {
+      const u = userMap.get(bp.memberCode);
+      if (u && bp.upgradeAmountUsdt) {
+        const orderCount = await prisma.packageOrder.count({ where: { userId: u.id } });
+        if (orderCount < 2) {
           await processSimulatedTopup({
             userId: u.id,
             amountUsdt: bp.upgradeAmountUsdt,
@@ -301,21 +312,21 @@ export async function seedDemo20DaysInDatabase() {
           totalTopupsPosted += 1;
         }
       }
+    }
 
-      // 3. Run 12:00 AM daily settlement for this simulated day
-      const settlement = await runDailyMidnightSettlement(dateKey);
-      if (!settlement.skipped) {
-        settlementDaysExecuted += 1;
-      }
+    // 3. Run 12:00 AM daily settlement for this simulated day
+    const settlement = await runDailyMidnightSettlement(dateKey);
+    if (!settlement.skipped) {
+      settlementDaysExecuted += 1;
+    }
 
-      // 4. Demo withdrawals on Day 12, Day 16, Day 19
-      if (day === 12 || day === 16 || day === 19) {
-        for (const code of ['VELT-DEMO01', 'VELT-DEMO02', 'VELT-DEMO03']) {
-          const u = userMap.get(code);
-          if (!u) continue;
-          const ok = await performDemoWithdrawal(u.id, 10, u.walletAddress, `D${day}`);
-          if (ok) totalWithdrawalsPosted += 1;
-        }
+    // 4. Demo withdrawals on Day 12, Day 16, Day 19
+    if (day === 12 || day === 16 || day === 19) {
+      for (const code of ['VELT-DEMO01', 'VELT-DEMO02', 'VELT-DEMO03']) {
+        const u = userMap.get(code);
+        if (!u) continue;
+        const ok = await performDemoWithdrawal(u.id, 10, u.walletAddress, `D${day}`);
+        if (ok) totalWithdrawalsPosted += 1;
       }
     }
   }
@@ -323,7 +334,8 @@ export async function seedDemo20DaysInDatabase() {
   const demoSummary = await getDemoAccountsSummary();
 
   return {
-    alreadyExisted: alreadySeeded >= 10,
+    startDay: fromDay,
+    endDay: toDay,
     totalDemoUsers: demoSummary.length,
     totalTopupsPosted,
     totalWithdrawalsPosted,
