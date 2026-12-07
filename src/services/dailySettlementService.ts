@@ -71,16 +71,12 @@ async function creditDailyIncome(
     idempotencyKey: string;
     ruleVersionId?: string;
     sourcePoolWalletId?: string;
+    mainWalletId?: string;
     config: BodhDynamicRuleConfig;
     metadata?: Record<string, unknown>;
   }
 ): Promise<number> {
   if (params.grossAmount <= 0) return 0;
-
-  const existing = await tx.ledgerTransaction.findUnique({
-    where: { idempotencyKey: params.idempotencyKey },
-  });
-  if (existing) return 0;
 
   const capped = applyDailyCapAndExcess(
     params.grossAmount,
@@ -89,10 +85,11 @@ async function creditDailyIncome(
   );
   if (capped.mainWalletCredit <= 0) return 0;
 
-  const userWallets = await ensureUserWallets(tx, params.userId);
+  const resolvedMainWalletId =
+    params.mainWalletId ?? (await ensureUserWallets(tx, params.userId)).get('MAIN')!;
   const postings: { walletId: string; direction: 'CREDIT' | 'DEBIT'; amount: number }[] = [
     {
-      walletId: userWallets.get('MAIN')!,
+      walletId: resolvedMainWalletId,
       direction: 'CREDIT',
       amount: capped.mainWalletCredit,
     },
@@ -106,7 +103,7 @@ async function creditDailyIncome(
     });
   }
 
-  await postLedgerTransaction(tx, {
+  const posted = await postLedgerTransaction(tx, {
     eventType: params.eventType,
     description: params.description,
     idempotencyKey: params.idempotencyKey,
@@ -115,6 +112,7 @@ async function creditDailyIncome(
     postings,
     metadata: params.metadata,
   });
+  if (!posted) return 0;
 
   if (params.ruleVersionId) {
     await tx.incomeRecord.create({
@@ -263,13 +261,23 @@ export async function runDailyMidnightSettlement(
         childrenMap.set(r.sponsorId, list);
       }
 
-      const salaryWallets = await tx.wallet.findMany({
-        where: { walletType: 'SALARY_QUALIFICATION', userId: { not: null } },
-        select: { userId: true, balance: true },
-      });
+      const [salaryWallets, mainWallets] = await Promise.all([
+        tx.wallet.findMany({
+          where: { walletType: 'SALARY_QUALIFICATION', userId: { not: null } },
+          select: { userId: true, balance: true },
+        }),
+        tx.wallet.findMany({
+          where: { walletType: 'MAIN', userId: { not: null }, isSimulated: true },
+          select: { id: true, userId: true },
+        }),
+      ]);
       const salaryQualMap = new Map<string, number>();
       for (const w of salaryWallets) {
         if (w.userId) salaryQualMap.set(w.userId, Number(w.balance));
+      }
+      const mainWalletMap = new Map<string, string>();
+      for (const w of mainWallets) {
+        if (w.userId) mainWalletMap.set(w.userId, w.id);
       }
 
       // ------------------------------------------------------------------
@@ -297,7 +305,7 @@ export async function runDailyMidnightSettlement(
       const settledOrderMarkerSet = new Set(settledMarkers.map((m) => m.idempotencyKey));
       const unsettledOrders = recentOrders
         .filter((o) => !settledOrderMarkerSet.has(`GLOBAL-ORDER-SETTLED-${o.id}`))
-        .slice(0, 15);
+        .slice(0, 3);
 
       for (const order of unsettledOrders) {
         const orderMarkerKey = `GLOBAL-ORDER-SETTLED-${order.id}`;
@@ -331,6 +339,7 @@ export async function runDailyMidnightSettlement(
             idempotencyKey: `GLOBAL-TEAM-${order.id}-${seatUserId}`,
             ruleVersionId,
             sourcePoolWalletId: globalPoolWalletId,
+            mainWalletId: mainWalletMap.get(seatUserId),
             config,
             metadata: { dateKey, orderId: order.id, orderNumber: order.orderNumber },
           });
