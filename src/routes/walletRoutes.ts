@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { getDemoAccountsSummary, loginAsDemoUser } from '../services/demoSeedService';
 import { createWalletChallenge, verifyWalletSignature } from '../services/walletAuthService';
 import {
   walletChallengeSchema,
@@ -78,6 +79,55 @@ walletRouter.post('/verify-signature', async (req: Request, res: Response<ApiRes
       error: {
         code,
         message: 'Wallet signature verification failed',
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  }
+});
+
+walletRouter.get('/demo-accounts', async (_req: Request, res: Response<ApiResponse>) => {
+  try {
+    const accounts = await getDemoAccountsSummary();
+    res.json({
+      success: true,
+      data: { accounts },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'DEMO_ACCOUNTS_FAILED',
+        message: err instanceof Error ? err.message : 'Could not load demo accounts',
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  }
+});
+
+walletRouter.post('/demo-login', async (req: Request, res: Response<ApiResponse>) => {
+  const walletOrCode = typeof req.body?.walletAddress === 'string' ? req.body.walletAddress : '';
+  if (!walletOrCode.trim()) {
+    res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: 'walletAddress or memberCode is required' },
+      meta: { timestamp: new Date().toISOString() },
+    });
+    return;
+  }
+  try {
+    const session = await loginAsDemoUser(walletOrCode);
+    res.json({
+      success: true,
+      data: session,
+      meta: { timestamp: new Date().toISOString() },
+    });
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: err instanceof Error ? err.message : 'DEMO_LOGIN_FAILED',
+        message: 'Demo login failed',
       },
       meta: { timestamp: new Date().toISOString() },
     });

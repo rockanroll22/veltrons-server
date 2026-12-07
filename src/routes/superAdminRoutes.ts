@@ -17,6 +17,7 @@ import {
   getLastDailySettlementSummary,
   runDailyMidnightSettlement,
 } from '../services/dailySettlementService';
+import { seedDemo20DaysInDatabase } from '../services/demoSeedService';
 import type { ApiResponse } from '../types/common';
 import type { UserType } from '../types/rules';
 
@@ -237,6 +238,26 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
         error: {
           code: 'SETTLEMENT_FAILED',
           message: err instanceof Error ? err.message : 'Daily settlement failed',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
+  router.post('/demo/seed-20-days', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    try {
+      const result = await seedDemo20DaysInDatabase();
+      res.json({
+        success: true,
+        data: result,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: err instanceof Error ? err.message : 'DEMO_SEED_FAILED',
+          message: 'Could not seed 20-day demo data',
         },
         meta: { timestamp: new Date().toISOString() },
       });

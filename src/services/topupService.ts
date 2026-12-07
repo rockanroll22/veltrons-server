@@ -16,6 +16,7 @@ export async function processSimulatedTopup(params: {
   userId: string;
   amountUsdt: number;
   txHash?: string;
+  sponsorCode?: string;
 }) {
   const activeRule = await getActiveRuleVersion();
   const { config } = activeRule;
@@ -39,6 +40,42 @@ export async function processSimulatedTopup(params: {
 
   return prisma.$transaction(async (tx) => {
     await acquireUserTransactionLock(tx, params.userId);
+
+    // If member has no sponsor yet and provided a sponsorCode during activation, bind it permanently
+    const rawSponsor = params.sponsorCode?.trim();
+    if (rawSponsor) {
+      const existingRef = await tx.referral.findUnique({ where: { userId: params.userId } });
+      if (!existingRef) {
+        const sponsor = await tx.user.findFirst({
+          where: {
+            OR: [
+              { referralCode: rawSponsor.toLowerCase() },
+              { memberCode: rawSponsor.toUpperCase() },
+            ],
+          },
+        });
+        if (sponsor && sponsor.id !== params.userId) {
+          await tx.referral.create({
+            data: { userId: params.userId, sponsorId: sponsor.id, status: 'ACTIVE' },
+          });
+          const sponsorAncestors = await tx.memberClosure.findMany({
+            where: { descendantId: sponsor.id, depth: { lt: 30 } },
+          });
+          await tx.memberClosure.createMany({
+            data: [
+              { ancestorId: sponsor.id, descendantId: params.userId, depth: 1 },
+              ...sponsorAncestors.map((a) => ({
+                ancestorId: a.ancestorId,
+                descendantId: params.userId,
+                depth: a.depth + 1,
+              })),
+            ],
+            skipDuplicates: true,
+          });
+        }
+      }
+    }
+
     const userWallets = await ensureUserWallets(tx, params.userId);
     const systemWallets = await ensureSystemPoolWallets(tx);
     const salaryWalletId = userWallets.get('SALARY_QUALIFICATION')!;

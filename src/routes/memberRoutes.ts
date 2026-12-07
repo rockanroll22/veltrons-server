@@ -25,6 +25,7 @@ const topupBodySchema = z.object({
   amountUsdt: z.coerce.number().positive(),
   txHash: z.string().optional(),
   verifyOnChain: z.boolean().optional(),
+  sponsorCode: z.string().optional(),
 });
 
 const withdrawalBodySchema = z.object({
@@ -55,7 +56,7 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const [wallets, ordersAgg, directCount, teamSize, latestSalary, recentEntries] =
+  const [wallets, ordersAgg, directCount, teamSize, latestSalary, recentEntries, myReferral] =
     await Promise.all([
       prisma.wallet.findMany({ where: { userId } }),
       prisma.packageOrder.aggregate({
@@ -74,6 +75,14 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
         orderBy: { createdAt: 'desc' },
         take: 10,
       }),
+      prisma.referral.findUnique({
+        where: { userId },
+        include: {
+          sponsor: {
+            include: { walletAddresses: { take: 1 } },
+          },
+        },
+      }),
     ]);
 
   const mainWallet = wallets.find((w) => w.walletType === 'MAIN');
@@ -88,6 +97,14 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
       directLegsCount: directCount,
       totalTeamSize: teamSize,
       qualifiedDailySalaryUsdt: Number(latestSalary?.dailySalary ?? 0),
+      sponsoredBy: myReferral?.sponsor
+        ? {
+            memberCode: myReferral.sponsor.memberCode,
+            walletAddress:
+              myReferral.sponsor.walletAddresses[0]?.walletAddress ??
+              myReferral.sponsor.referralCode,
+          }
+        : null,
       ruleVersion: activeRule.version,
       simulationOnly: activeRule.config.simulationOnly,
       recentActivity: recentEntries.map((e) => ({
@@ -260,6 +277,7 @@ memberRouter.post('/topup', async (req: AuthenticatedRequest, res: Response<ApiR
       userId: req.actorId!,
       amountUsdt: parsed.data.amountUsdt,
       txHash: parsed.data.txHash,
+      sponsorCode: parsed.data.sponsorCode,
     });
 
     res.json({
