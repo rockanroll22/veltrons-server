@@ -214,13 +214,62 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const records = await prisma.incomeRecord.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
-  });
+  const [records, activeMembers] = await Promise.all([
+    prisma.incomeRecord.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    }),
+    prisma.user.findMany({
+      where: {
+        status: 'ACTIVE',
+        userRoles: { none: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } } },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        memberCode: true,
+        referralCode: true,
+        walletAddresses: { take: 1, select: { walletAddress: true } },
+        packageOrders: { where: { status: 'CONFIRMED' }, select: { amountUsdt: true } },
+      },
+    }),
+  ]);
 
   const totalEarnedUsdt = records.reduce((s, r) => s + Number(r.netMainAmount), 0);
+
+  const myIndex = activeMembers.findIndex((m) => m.id === userId);
+  const upCount = activeRule.config.globalTeam.uplineLevels;
+  const downCount = activeRule.config.globalTeam.downlineLevels;
+  const sysPct = activeRule.config.topupSplit.systemDistributionPct / 100;
+  const perSeatPct = activeRule.config.globalTeam.ratePerLevelPct / 100;
+
+  const globalSeats =
+    myIndex === -1
+      ? []
+      : activeMembers
+          .slice(Math.max(0, myIndex - upCount), myIndex + downCount + 1)
+          .map((m, sliceIdx) => {
+            const actualIdx = Math.max(0, myIndex - upCount) + sliceIdx;
+            const offset = actualIdx - myIndex;
+            const totalTopupUsdt = m.packageOrders.reduce(
+              (sum, o) => sum + Number(o.amountUsdt),
+              0
+            );
+            const earnedFromSeatUsdt =
+              offset === 0
+                ? 0
+                : Math.round(totalTopupUsdt * sysPct * perSeatPct * 100) / 100;
+            return {
+              offset,
+              seatNumber: actualIdx + 1,
+              memberCode: m.memberCode,
+              walletAddress: m.walletAddresses[0]?.walletAddress ?? m.referralCode,
+              totalTopupUsdt,
+              earnedFromSeatUsdt,
+              isYou: offset === 0,
+            };
+          });
 
   res.json({
     success: true,
@@ -234,6 +283,9 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
         createdAt: r.createdAt.toISOString(),
       })),
       totalEarnedUsdt,
+      globalSeats,
+      globalConfig: activeRule.config.globalTeam,
+      levelConfig: activeRule.config.levelIncome,
       salarySlabs: activeRule.config.salaryCycle.slabs,
       vipClub: activeRule.config.vipClub,
       diamondClub: activeRule.config.diamondClub,
