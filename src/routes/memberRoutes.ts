@@ -559,7 +559,7 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
           idempotencyKey,
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 20000 });
 
     let finalStatus = created.status;
     let finalTxHash = created.txHash;
@@ -603,11 +603,15 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
       meta: { timestamp: new Date().toISOString() },
     });
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'WITHDRAWAL_FAILED';
     res.status(400).json({
       success: false,
       error: {
-        code: err instanceof Error ? err.message : 'WITHDRAWAL_FAILED',
-        message: 'Could not process withdrawal request',
+        code: rawMsg,
+        message:
+          rawMsg === 'INSUFFICIENT_MAIN_WALLET_BALANCE'
+            ? 'Insufficient Withdrawal Wallet balance.'
+            : rawMsg,
       },
       meta: { timestamp: new Date().toISOString() },
     });
