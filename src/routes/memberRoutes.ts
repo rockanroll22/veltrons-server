@@ -13,6 +13,7 @@ import {
 import { calculateWithdrawalPreview } from '../services/rewardCalculatorService';
 import { getActiveRuleVersion } from '../services/ruleConfigService';
 import { processSimulatedTopup } from '../services/topupService';
+import { executeHotWalletPayout, getTreasuryConfig } from '../services/treasuryService';
 import type { ApiResponse } from '../types/common';
 
 export const memberRouter = Router();
@@ -349,6 +350,22 @@ memberRouter.post('/topup', async (req: AuthenticatedRequest, res: Response<ApiR
   }
 });
 
+memberRouter.get('/deposit-config', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+  const treasury = await getTreasuryConfig();
+  res.json({
+    success: true,
+    data: {
+      depositMode: treasury.depositMode,
+      directCompanyWallet: treasury.directCompanyWallet,
+      routerContractAddress: treasury.routerContractAddress,
+      usdtContractAddress: treasury.usdtContractAddress,
+      splitWallets: treasury.splitWallets.filter((w) => w.isActive),
+      withdrawalMode: treasury.withdrawalMode,
+    },
+    meta: { timestamp: new Date().toISOString() },
+  });
+});
+
 memberRouter.get('/withdrawals', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
   const userId = req.actorId!;
   const activeRule = await getActiveRuleVersion();
@@ -409,7 +426,30 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
-  const { config } = await getActiveRuleVersion();
+  const [{ config }, treasury] = await Promise.all([getActiveRuleVersion(), getTreasuryConfig()]);
+  if (treasury.withdrawalMode === 'PAUSED') {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: 'WITHDRAWALS_PAUSED',
+        message: 'Withdrawals are temporarily paused by administration.',
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+    return;
+  }
+  if (treasury.blockedWithdrawalUserIds.includes(req.actorId!)) {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: 'USER_WITHDRAWAL_BLOCKED',
+        message: 'Withdrawals are currently restricted for this account.',
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+    return;
+  }
+
   const preview = calculateWithdrawalPreview(parsed.data.amountUsdt, config);
   if (!preview.eligible) {
     res.status(400).json({
@@ -496,6 +536,18 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
         });
       }
 
+      const startOfDay = new Date();
+      startOfDay.setUTCHours(0, 0, 0, 0);
+      const todayAgg = await tx.withdrawalRequest.aggregate({
+        where: { createdAt: { gte: startOfDay }, status: { not: 'REJECTED' } },
+        _sum: { amountUsdt: true },
+      });
+      const todayOutflow = Number(todayAgg._sum.amountUsdt ?? 0);
+      const shouldHold =
+        treasury.withdrawalMode === 'HOLD_ALL' ||
+        preview.netPayoutUsdt > treasury.maxAutoSingleWithdrawalUsdt ||
+        todayOutflow + preview.netPayoutUsdt > treasury.maxAutoDailyWithdrawalUsdt;
+
       return tx.withdrawalRequest.create({
         data: {
           userId: req.actorId!,
@@ -503,11 +555,38 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
           chainId: 56,
           amountUsdt: preview.netPayoutUsdt,
           feeUsdt: preview.commissionUsdt,
-          status: 'REQUESTED',
+          status: shouldHold ? 'UNDER_REVIEW' : 'REQUESTED',
           idempotencyKey,
         },
       });
     });
+
+    let finalStatus = created.status;
+    let finalTxHash = created.txHash;
+
+    // 100% Auto Mode: broadcast BEP-20 USDT from Hot Wallet when not held
+    if (created.status === 'REQUESTED') {
+      try {
+        const payout = await executeHotWalletPayout({
+          destinationWallet: created.destinationWallet,
+          amountUsdt: Number(created.amountUsdt),
+          usdtContractAddress: treasury.usdtContractAddress,
+        });
+        const updated = await prisma.withdrawalRequest.update({
+          where: { id: created.id },
+          data: { status: payout.status, txHash: payout.txHash },
+        });
+        finalStatus = updated.status;
+        finalTxHash = updated.txHash;
+      } catch {
+        // Keep REQUESTED/UNDER_REVIEW if RPC broadcast fails so Super Admin can retry
+        const held = await prisma.withdrawalRequest.update({
+          where: { id: created.id },
+          data: { status: 'UNDER_REVIEW' },
+        });
+        finalStatus = held.status;
+      }
+    }
 
     res.json({
       success: true,
@@ -518,7 +597,8 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
         reinvestUsdt: preview.reinvestUsdt,
         reinvestSplit: preview.reinvestSplit,
         feeUsdt: Number(created.feeUsdt),
-        status: created.status,
+        status: finalStatus,
+        txHash: finalTxHash,
       },
       meta: { timestamp: new Date().toISOString() },
     });

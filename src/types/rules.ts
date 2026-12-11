@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export type UserType = 'USER' | 'ACTIVE_PACKAGE_USER' | 'ADMIN' | 'SUPER_ADMIN';
+export type UserType = 'USER' | 'ACTIVE_PACKAGE_USER' | 'ADMIN' | 'SUPER_ADMIN' | 'DEVELOPER';
 
 export const salarySlabSchema = z.object({
   qualificationUsdt: z.number().nonnegative(),

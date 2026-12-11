@@ -41,38 +41,53 @@ export async function processSimulatedTopup(params: {
   return prisma.$transaction(async (tx) => {
     await acquireUserTransactionLock(tx, params.userId);
 
-    // If member has no sponsor yet and provided a sponsorCode during activation, bind it permanently
-    const rawSponsor = params.sponsorCode?.trim();
-    if (rawSponsor) {
-      const existingRef = await tx.referral.findUnique({ where: { userId: params.userId } });
-      if (!existingRef) {
+    // Enforce mandatory sponsor/referral for activation (except the root/first user)
+    const existingRef = await tx.referral.findUnique({ where: { userId: params.userId } });
+    if (!existingRef) {
+      const [totalUsers, earliestUser] = await Promise.all([
+        tx.user.count(),
+        tx.user.findFirst({ orderBy: { createdAt: 'asc' }, select: { id: true } }),
+      ]);
+      const isRootUser = totalUsers <= 1 || earliestUser?.id === params.userId;
+      const rawSponsor = params.sponsorCode?.trim();
+
+      if (!rawSponsor) {
+        if (!isRootUser) {
+          throw new Error(
+            'A valid sponsor wallet address or referral ID is required to join and activate.'
+          );
+        }
+      } else {
         const sponsor = await tx.user.findFirst({
           where: {
             OR: [
               { referralCode: rawSponsor.toLowerCase() },
               { memberCode: rawSponsor.toUpperCase() },
+              { walletAddresses: { some: { walletAddress: rawSponsor.toLowerCase() } } },
             ],
           },
         });
-        if (sponsor && sponsor.id !== params.userId) {
-          await tx.referral.create({
-            data: { userId: params.userId, sponsorId: sponsor.id, status: 'ACTIVE' },
-          });
-          const sponsorAncestors = await tx.memberClosure.findMany({
-            where: { descendantId: sponsor.id, depth: { lt: 30 } },
-          });
-          await tx.memberClosure.createMany({
-            data: [
-              { ancestorId: sponsor.id, descendantId: params.userId, depth: 1 },
-              ...sponsorAncestors.map((a) => ({
-                ancestorId: a.ancestorId,
-                descendantId: params.userId,
-                depth: a.depth + 1,
-              })),
-            ],
-            skipDuplicates: true,
-          });
+        if (!sponsor || sponsor.id === params.userId) {
+          throw new Error('Invalid sponsor wallet address or referral ID. Please check and try again.');
         }
+
+        await tx.referral.create({
+          data: { userId: params.userId, sponsorId: sponsor.id, status: 'ACTIVE' },
+        });
+        const sponsorAncestors = await tx.memberClosure.findMany({
+          where: { descendantId: sponsor.id, depth: { lt: 30 } },
+        });
+        await tx.memberClosure.createMany({
+          data: [
+            { ancestorId: sponsor.id, descendantId: params.userId, depth: 1 },
+            ...sponsorAncestors.map((a) => ({
+              ancestorId: a.ancestorId,
+              descendantId: params.userId,
+              depth: a.depth + 1,
+            })),
+          ],
+          skipDuplicates: true,
+        });
       }
     }
 

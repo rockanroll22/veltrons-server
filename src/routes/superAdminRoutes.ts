@@ -18,6 +18,14 @@ import {
   runDailyMidnightSettlement,
 } from '../services/dailySettlementService';
 import { seedDemo20DaysInDatabase } from '../services/demoSeedService';
+import { ensureUserWallets, postLedgerTransaction } from '../services/ledgerService';
+import {
+  executeHotWalletPayout,
+  getHotWalletStatus,
+  getTreasuryConfig,
+  toggleUserWithdrawalBlock,
+  updateTreasuryConfig,
+} from '../services/treasuryService';
 import type { ApiResponse } from '../types/common';
 import type { UserType } from '../types/rules';
 
@@ -77,7 +85,7 @@ const simulateSchema = z.object({
 export function createSuperAdminRouter(onRulesUpdated?: (version: number) => void) {
   const router = Router();
 
-  router.use(requireUserType(['SUPER_ADMIN']));
+  router.use(requireUserType(['SUPER_ADMIN', 'DEVELOPER']));
 
   router.get('/rules', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     const [active, history] = await Promise.all([
@@ -183,29 +191,167 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       return;
     }
 
-    const dbUsers = await prisma.user.findMany({
-      take: 50,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        walletAddresses: { take: 1 },
-      },
-    });
+    const [dbUsers, treasury] = await Promise.all([
+      prisma.user.findMany({
+        take: 100,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          walletAddresses: { take: 1 },
+          wallets: true,
+          packageOrders: { where: { status: 'CONFIRMED' }, select: { amountUsdt: true } },
+          _count: { select: { sponsoredMembers: true } },
+        },
+      }),
+      getTreasuryConfig(),
+    ]);
 
     res.json({
       success: true,
       data: {
-        users: dbUsers.map((u) => ({
-          id: u.id,
-          memberCode: u.memberCode,
-          walletAddress: u.walletAddresses[0]?.walletAddress ?? u.referralCode,
-          userType: 'USER' as UserType,
-          activePackageUsdt: 0,
-          status: u.status,
-        })),
-        userTypes: ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN', 'SUPER_ADMIN'],
+        users: dbUsers.map((u) => {
+          const totalTopupUsdt = u.packageOrders.reduce((s, o) => s + Number(o.amountUsdt), 0);
+          const mainWallet = u.wallets.find((w) => w.walletType === 'MAIN');
+          const salaryWallet = u.wallets.find((w) => w.walletType === 'SALARY_QUALIFICATION');
+          const isActivePackageUser = totalTopupUsdt > 0;
+          return {
+            id: u.id,
+            memberCode: u.memberCode,
+            walletAddress: u.walletAddresses[0]?.walletAddress ?? u.referralCode,
+            userType: (isActivePackageUser ? 'ACTIVE_PACKAGE_USER' : 'USER') as UserType,
+            isActivePackageUser,
+            activePackageUsdt: totalTopupUsdt,
+            mainWalletUsdt: Number(mainWallet?.balance ?? 0),
+            salaryWalletUsdt: Number(salaryWallet?.balance ?? 0),
+            directLegsCount: u._count.sponsoredMembers,
+            isWithdrawalBlocked: treasury.blockedWithdrawalUserIds.includes(u.id),
+            status: u.status,
+            createdAt: u.createdAt.toISOString(),
+          };
+        }),
+        userTypes: ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN', 'SUPER_ADMIN', 'DEVELOPER'],
       },
       meta: { timestamp: new Date().toISOString() },
     });
+  });
+
+  // Update a user's wallet address + referral ID (Super Admin & Developer only; old wallet is removed everywhere)
+  router.post('/users/:userId/wallet', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    const rawWallet = typeof req.body?.walletAddress === 'string' ? req.body.walletAddress.trim() : '';
+    if (!/^0x[a-fA-F0-9]{40}$/.test(rawWallet)) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_WALLET', message: 'Must be a valid 0x EVM wallet address.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const normalizedWallet = rawWallet.toLowerCase();
+    const targetUserId = String(req.params.userId ?? '');
+
+    if (!isDatabaseConfigured()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DB_REQUIRED', message: 'Database connection required to update user wallet.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    try {
+      const updated = await prisma.$transaction(async (tx) => {
+        const user = await tx.user.findUnique({
+          where: { id: targetUserId },
+          include: { walletAddresses: true },
+        });
+        if (!user) {
+          throw new Error('USER_NOT_FOUND');
+        }
+
+        const conflict = await tx.user.findFirst({
+          where: {
+            id: { not: targetUserId },
+            OR: [
+              { referralCode: normalizedWallet },
+              { walletAddresses: { some: { walletAddress: normalizedWallet } } },
+            ],
+          },
+          select: { id: true, memberCode: true },
+        });
+        if (conflict) {
+          throw new Error(`WALLET_ALREADY_IN_USE:${conflict.memberCode}`);
+        }
+
+        const oldWallet = user.walletAddresses[0]?.walletAddress ?? user.referralCode;
+
+        await tx.user.update({
+          where: { id: targetUserId },
+          data: { referralCode: normalizedWallet },
+        });
+
+        if (user.walletAddresses.length > 0) {
+          await tx.walletAddress.updateMany({
+            where: { userId: targetUserId },
+            data: { walletAddress: normalizedWallet },
+          });
+        } else {
+          await tx.walletAddress.create({
+            data: {
+              userId: targetUserId,
+              walletAddress: normalizedWallet,
+              walletProvider: 'BSC_WALLET',
+              chainId: 56,
+              isPrimary: true,
+              verifiedAt: new Date(),
+            },
+          });
+        }
+
+        // Invalidate existing sessions so the old wallet cannot stay logged in
+        await tx.userSession.deleteMany({ where: { userId: targetUserId } });
+
+        await tx.auditLog.create({
+          data: {
+            actorId: req.actorId ?? null,
+            action: 'UPDATE_USER_WALLET',
+            entityType: 'USER',
+            entityId: targetUserId,
+            details: {
+              oldWallet,
+              oldReferralCode: user.referralCode,
+              newWallet: normalizedWallet,
+            },
+          },
+        });
+
+        return {
+          userId: targetUserId,
+          memberCode: user.memberCode,
+          oldWallet,
+          walletAddress: normalizedWallet,
+          referralCode: normalizedWallet,
+        };
+      });
+
+      res.json({
+        success: true,
+        data: updated,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update wallet address';
+      const status = msg === 'USER_NOT_FOUND' ? 404 : msg.startsWith('WALLET_ALREADY_IN_USE') ? 409 : 400;
+      res.status(status).json({
+        success: false,
+        error: {
+          code: status === 409 ? 'WALLET_ALREADY_IN_USE' : 'WALLET_UPDATE_FAILED',
+          message: msg.startsWith('WALLET_ALREADY_IN_USE:')
+            ? `Wallet already belongs to ${msg.split(':')[1]}.`
+            : msg,
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
   });
 
   router.get('/settlement/status', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
@@ -265,6 +411,234 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       });
     }
   });
+
+  // ------------------------------------------------------------------
+  // TREASURY, MULTI-COLD WALLETS, DEPOSITS & AUTO-WITHDRAWAL CONTROLS
+  // ------------------------------------------------------------------
+  router.get('/treasury', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    const config = await getTreasuryConfig();
+    const hotWallet = await getHotWalletStatus(config.usdtContractAddress);
+
+    if (!isDatabaseConfigured()) {
+      res.json({
+        success: true,
+        data: { config, hotWallet, recentDeposits: [], recentWithdrawals: [] },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const [deposits, withdrawals] = await Promise.all([
+      prisma.packageOrder.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: {
+          user: {
+            select: {
+              id: true,
+              memberCode: true,
+              status: true,
+              walletAddresses: { take: 1 },
+              packageOrders: { where: { status: 'CONFIRMED' }, select: { amountUsdt: true } },
+            },
+          },
+        },
+      }),
+      prisma.withdrawalRequest.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: {
+          user: { select: { id: true, memberCode: true } },
+        },
+      }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        config,
+        hotWallet,
+        recentDeposits: deposits.map((d) => {
+          const totalTopupUsdt = d.user.packageOrders.reduce((s, o) => s + Number(o.amountUsdt), 0);
+          return {
+            id: d.id,
+            orderNumber: d.orderNumber,
+            userId: d.userId,
+            memberCode: d.user.memberCode,
+            walletAddress: d.user.walletAddresses[0]?.walletAddress ?? '',
+            isActivePackageUser: totalTopupUsdt > 0,
+            userTotalTopupUsdt: totalTopupUsdt,
+            amountUsdt: Number(d.amountUsdt),
+            txHash: null,
+            status: d.status,
+            createdAt: d.createdAt.toISOString(),
+          };
+        }),
+        recentWithdrawals: withdrawals.map((w) => ({
+          id: w.id,
+          userId: w.userId,
+          memberCode: w.user.memberCode,
+          destinationWallet: w.destinationWallet,
+          amountUsdt: Number(w.amountUsdt),
+          status: w.status,
+          txHash: w.txHash,
+          isUserBlocked: config.blockedWithdrawalUserIds.includes(w.userId),
+          createdAt: w.createdAt.toISOString(),
+        })),
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  });
+
+  router.put('/treasury', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    try {
+      const updated = await updateTreasuryConfig(req.body?.config ?? req.body, req.actorId);
+      res.json({
+        success: true,
+        data: { config: updated },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      if (err instanceof ZodError) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'TREASURY_VALIDATION_ERROR',
+            message: err.issues[0]?.message ?? 'Invalid treasury configuration',
+            details: err.flatten(),
+          },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'TREASURY_UPDATE_FAILED',
+          message: err instanceof Error ? err.message : 'Failed to update treasury config',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
+  router.post(
+    '/withdrawals/:id/action',
+    async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+      const action = req.body?.action;
+      if (action !== 'APPROVE' && action !== 'REJECT') {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_ACTION', message: 'Action must be APPROVE or REJECT' },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+
+      if (!isDatabaseConfigured()) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'DB_REQUIRED', message: 'Database required' },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+
+      try {
+        const wdId = String(req.params.id);
+        const wd = await prisma.withdrawalRequest.findUnique({ where: { id: wdId } });
+        if (!wd) {
+          res.status(404).json({
+            success: false,
+            error: { code: 'NOT_FOUND', message: 'Withdrawal request not found' },
+            meta: { timestamp: new Date().toISOString() },
+          });
+          return;
+        }
+        if (wd.status === 'CONFIRMED' || wd.status === 'REJECTED') {
+          res.status(400).json({
+            success: false,
+            error: { code: 'ALREADY_FINALIZED', message: `Already ${wd.status}` },
+            meta: { timestamp: new Date().toISOString() },
+          });
+          return;
+        }
+
+        const treasury = await getTreasuryConfig();
+
+        if (action === 'APPROVE') {
+          const payout = await executeHotWalletPayout({
+            destinationWallet: wd.destinationWallet,
+            amountUsdt: Number(wd.amountUsdt),
+            usdtContractAddress: treasury.usdtContractAddress,
+          });
+          const updated = await prisma.withdrawalRequest.update({
+            where: { id: wd.id },
+            data: {
+              status: payout.status,
+              txHash: payout.txHash,
+              reviewedAt: new Date(),
+            },
+          });
+          res.json({
+            success: true,
+            data: { id: updated.id, status: updated.status, txHash: updated.txHash },
+            meta: { timestamp: new Date().toISOString() },
+          });
+          return;
+        }
+
+        // REJECT: mark REJECTED and refund net payout back to user's MAIN wallet
+        const updated = await prisma.$transaction(async (tx) => {
+          const wallets = await ensureUserWallets(tx, wd.userId);
+          await postLedgerTransaction(tx, {
+            eventType: 'WITHDRAWAL_REJECTED_REFUND',
+            description: `Withdrawal rejected by Super Admin — refunded $${Number(wd.amountUsdt).toFixed(2)} USDT`,
+            idempotencyKey: `WD-REFUND-${wd.id}`,
+            postings: [
+              { walletId: wallets.get('MAIN')!, direction: 'CREDIT', amount: Number(wd.amountUsdt) },
+            ],
+          });
+          return tx.withdrawalRequest.update({
+            where: { id: wd.id },
+            data: { status: 'REJECTED', reviewedAt: new Date() },
+          });
+        });
+
+        res.json({
+          success: true,
+          data: { id: updated.id, status: updated.status },
+          meta: { timestamp: new Date().toISOString() },
+        });
+      } catch (err) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'WITHDRAWAL_ACTION_FAILED',
+            message: err instanceof Error ? err.message : 'Action failed',
+          },
+          meta: { timestamp: new Date().toISOString() },
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/users/:userId/withdrawal-block',
+    async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+      const blocked = Boolean(req.body?.blocked);
+      const updated = await toggleUserWithdrawalBlock(
+        String(req.params.userId),
+        blocked,
+        req.actorId
+      );
+      res.json({
+        success: true,
+        data: { blockedWithdrawalUserIds: updated.blockedWithdrawalUserIds },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  );
 
   return router;
 }

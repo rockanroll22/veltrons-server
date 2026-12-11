@@ -7,7 +7,7 @@ interface AdminAccount {
   email: string;
   passwordSalt: string;
   passwordHash: string;
-  role: Extract<UserType, 'SUPER_ADMIN' | 'ADMIN'>;
+  role: Extract<UserType, 'SUPER_ADMIN' | 'ADMIN' | 'DEVELOPER'>;
   memberCode: string;
   name: string;
 }
@@ -18,6 +18,7 @@ function hashPassword(password: string, salt: string): string {
 
 const DEV_SUPER_PASS = 'Veltrons@Super2026!';
 const DEV_ADMIN_PASS = 'Veltrons@Admin2026!';
+const DEV_DEVELOPER_PASS = 'Veltrons@Dev2026!';
 
 function buildAdminAccounts(): AdminAccount[] {
   const isProd = process.env.NODE_ENV === 'production';
@@ -42,19 +43,40 @@ function buildAdminAccounts(): AdminAccount[] {
     ? 'veltrons-admin-salt'
     : process.env.ADMIN_PASSWORD_SALT || 'veltrons-admin-salt';
 
+  const devEmail = isTest
+    ? 'developer@veltrons.io'
+    : (process.env.DEVELOPER_EMAIL || 'developer@veltrons.io').toLowerCase();
+  const devPassword = isTest
+    ? DEV_DEVELOPER_PASS
+    : process.env.DEVELOPER_PASSWORD || (isProd ? '' : DEV_DEVELOPER_PASS);
+  const devSalt = isTest
+    ? 'veltrons-dev-salt'
+    : process.env.DEVELOPER_PASSWORD_SALT || 'veltrons-dev-salt';
+
   if (
     isProd &&
     (!superPassword ||
       superPassword === DEV_SUPER_PASS ||
       !adminPassword ||
-      adminPassword === DEV_ADMIN_PASS)
+      adminPassword === DEV_ADMIN_PASS ||
+      !devPassword ||
+      devPassword === DEV_DEVELOPER_PASS)
   ) {
     throw new Error(
-      'SECURITY_CONFIG_ERROR: Production SUPER_ADMIN_PASSWORD and ADMIN_PASSWORD must be configured'
+      'SECURITY_CONFIG_ERROR: Production SUPER_ADMIN_PASSWORD, ADMIN_PASSWORD, and DEVELOPER_PASSWORD must be configured'
     );
   }
 
   return [
+    {
+      id: 'usr-dev-1',
+      email: devEmail,
+      passwordSalt: devSalt,
+      passwordHash: hashPassword(devPassword, devSalt),
+      role: 'DEVELOPER',
+      memberCode: 'VELT-DEV01',
+      name: 'Veltrons Lead Developer',
+    },
     {
       id: 'usr-super-1',
       email: superEmail,
