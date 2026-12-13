@@ -354,6 +354,117 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     }
   });
 
+  // Delete a user and all associated records (Developer ONLY)
+  router.delete('/users/:userId', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    if (req.userType !== 'DEVELOPER') {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Only Developer has permission to delete users.',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const targetUserId = String(req.params.userId ?? '');
+    if (!isDatabaseConfigured()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DB_REQUIRED', message: 'Database connection required to delete user.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    try {
+      const deleted = await prisma.$transaction(
+        async (tx) => {
+          const user = await tx.user.findUnique({
+            where: { id: targetUserId },
+            include: { walletAddresses: { take: 1 } },
+          });
+          if (!user) {
+            throw new Error('USER_NOT_FOUND');
+          }
+
+          const userWallets = await tx.wallet.findMany({
+            where: { userId: targetUserId },
+            select: { id: true },
+          });
+          const walletIds = userWallets.map((w) => w.id);
+
+          const userOrders = await tx.packageOrder.findMany({
+            where: { userId: targetUserId },
+            select: { blockchainTransactionId: true },
+          });
+          const txIds = userOrders
+            .map((o) => o.blockchainTransactionId)
+            .filter((id): id is string => Boolean(id));
+
+          await tx.incomeRecord.deleteMany({ where: { userId: targetUserId } });
+          if (walletIds.length > 0) {
+            await tx.ledgerEntry.deleteMany({ where: { walletId: { in: walletIds } } });
+          }
+          await tx.withdrawalRequest.deleteMany({ where: { userId: targetUserId } });
+          await tx.packageOrder.deleteMany({ where: { userId: targetUserId } });
+          if (txIds.length > 0) {
+            await tx.blockchainTransaction.deleteMany({ where: { id: { in: txIds } } });
+          }
+          await tx.salaryCycle.deleteMany({ where: { userId: targetUserId } });
+          await tx.salaryQualification.deleteMany({ where: { userId: targetUserId } });
+          await tx.vipMembership.deleteMany({ where: { userId: targetUserId } });
+          await tx.diamondMembership.deleteMany({ where: { userId: targetUserId } });
+          await tx.notification.deleteMany({ where: { userId: targetUserId } });
+          await tx.memberClosure.deleteMany({
+            where: { OR: [{ ancestorId: targetUserId }, { descendantId: targetUserId }] },
+          });
+          await tx.referral.deleteMany({
+            where: { OR: [{ userId: targetUserId }, { sponsorId: targetUserId }] },
+          });
+          await tx.wallet.deleteMany({ where: { userId: targetUserId } });
+          await tx.walletAddress.deleteMany({ where: { userId: targetUserId } });
+          await tx.userSession.deleteMany({ where: { userId: targetUserId } });
+          await tx.userRole.deleteMany({ where: { userId: targetUserId } });
+          await tx.userProfile.deleteMany({ where: { userId: targetUserId } });
+          await tx.auditLog.updateMany({
+            where: { actorId: targetUserId },
+            data: { actorId: null },
+          });
+          await tx.user.delete({ where: { id: targetUserId } });
+
+          const walletAddr = user.walletAddresses[0]?.walletAddress ?? user.referralCode;
+          await tx.auditLog.create({
+            data: {
+              actorId: req.actorId ?? null,
+              action: 'DELETE_USER',
+              entityType: 'USER',
+              entityId: targetUserId,
+              details: { memberCode: user.memberCode, walletAddress: walletAddr },
+            },
+          });
+
+          return { userId: targetUserId, memberCode: user.memberCode, walletAddress: walletAddr };
+        },
+        { maxWait: 10000, timeout: 20000 }
+      );
+
+      res.json({
+        success: true,
+        data: deleted,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete user';
+      res.status(msg === 'USER_NOT_FOUND' ? 404 : 400).json({
+        success: false,
+        error: { code: 'USER_DELETE_FAILED', message: msg },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
   router.get('/settlement/status', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     const lastRun = await getLastDailySettlementSummary();
     res.json({
