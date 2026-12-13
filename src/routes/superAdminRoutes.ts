@@ -312,11 +312,12 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
 
         await tx.auditLog.create({
           data: {
-            actorId: req.actorId ?? null,
+            actorId: null,
             action: 'UPDATE_USER_WALLET',
             entityType: 'USER',
             entityId: targetUserId,
             details: {
+              actorEmail: req.actorEmail ?? req.userType ?? 'ADMIN',
               oldWallet,
               oldReferralCode: user.referralCode,
               newWallet: normalizedWallet,
@@ -437,11 +438,15 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
           const walletAddr = user.walletAddresses[0]?.walletAddress ?? user.referralCode;
           await tx.auditLog.create({
             data: {
-              actorId: req.actorId ?? null,
+              actorId: null,
               action: 'DELETE_USER',
               entityType: 'USER',
               entityId: targetUserId,
-              details: { memberCode: user.memberCode, walletAddress: walletAddr },
+              details: {
+                actorEmail: req.actorEmail ?? req.userType ?? 'DEVELOPER',
+                memberCode: user.memberCode,
+                walletAddress: walletAddr,
+              },
             },
           });
 
