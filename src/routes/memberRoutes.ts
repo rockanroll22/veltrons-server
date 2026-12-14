@@ -385,16 +385,20 @@ memberRouter.get('/withdrawals', async (req: AuthenticatedRequest, res: Response
     return;
   }
 
-  const requests = await prisma.withdrawalRequest.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: 25,
-  });
+  const [requests, treasury] = await Promise.all([
+    prisma.withdrawalRequest.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+    }),
+    getTreasuryConfig(),
+  ]);
 
   res.json({
     success: true,
     data: {
       minWithdrawalUsdt: activeRule.config.general.minWithdrawalUsdt,
+      maxWithdrawalUsdt: treasury.maxAutoSingleWithdrawalUsdt,
       withdrawalCommissionPct: activeRule.config.general.withdrawalCommissionPct,
       withdrawalPayoutPct: activeRule.config.general.withdrawalPayoutPct,
       withdrawalReinvestPct: activeRule.config.general.withdrawalReinvestPct,
@@ -463,6 +467,18 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
+  if (parsed.data.amountUsdt > treasury.maxAutoSingleWithdrawalUsdt) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'MAX_WITHDRAWAL_EXCEEDED',
+        message: `Maximum single withdrawal is $${treasury.maxAutoSingleWithdrawalUsdt} USDT.`,
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+    return;
+  }
+
   if (!isDatabaseConfigured()) {
     res.status(400).json({
       success: false,
@@ -475,6 +491,19 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
   try {
     const created = await prisma.$transaction(async (tx) => {
       await acquireUserTransactionLock(tx, req.actorId!);
+
+      // Prevent accidental duplicate clicks within 15 seconds
+      const recentDup = await tx.withdrawalRequest.findFirst({
+        where: {
+          userId: req.actorId!,
+          createdAt: { gte: new Date(Date.now() - 15_000) },
+        },
+        select: { id: true },
+      });
+      if (recentDup) {
+        throw new Error('Please wait 15 seconds before submitting another withdrawal.');
+      }
+
       const wallets = await ensureUserWallets(tx, req.actorId!);
       const mainWalletId = wallets.get('MAIN')!;
       const mainWallet = await tx.wallet.findUniqueOrThrow({ where: { id: mainWalletId } });
