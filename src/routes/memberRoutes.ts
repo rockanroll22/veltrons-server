@@ -250,6 +250,10 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
         referralCode: true,
         walletAddresses: { take: 1, select: { walletAddress: true } },
         packageOrders: { where: { status: 'CONFIRMED' }, select: { id: true, amountUsdt: true } },
+        withdrawalRequests: {
+          where: { status: { not: 'REJECTED' } },
+          select: { amountUsdt: true },
+        },
       },
     }),
   ]);
@@ -284,6 +288,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
   const myIndex = activeMembers.findIndex((m) => m.id === userId);
   const upCount = activeRule.config.globalTeam.uplineLevels;
   const downCount = activeRule.config.globalTeam.downlineLevels;
+  const payoutRatio = Math.max(0.01, (activeRule.config.general.withdrawalPayoutPct || 50) / 100);
 
   const globalSeats =
     myIndex === -1
@@ -297,6 +302,13 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
               (sum, o) => sum + Number(o.amountUsdt),
               0
             );
+            const totalWithdrawnUsdt =
+              Math.round(
+                m.withdrawalRequests.reduce(
+                  (sum, w) => sum + Number(w.amountUsdt) / payoutRatio,
+                  0
+                ) * 100
+              ) / 100;
             const earnedFromSeatUsdt = offset === 0 ? 0 : (earnedFromUserMap.get(m.id) ?? 0);
             return {
               offset,
@@ -304,6 +316,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
               memberCode: m.memberCode,
               walletAddress: m.walletAddresses[0]?.walletAddress ?? m.referralCode,
               totalTopupUsdt,
+              totalWithdrawnUsdt,
               earnedFromSeatUsdt,
               isYou: offset === 0,
             };
