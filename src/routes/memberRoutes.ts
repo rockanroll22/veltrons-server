@@ -57,7 +57,7 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const [wallets, ordersAgg, directCount, teamSize, latestSalary, recentEntries, myReferral] =
+  const [wallets, ordersAgg, directCount, teamSize, latestSalary, recentEntries, recentTopups, myReferral] =
     await Promise.all([
       prisma.wallet.findMany({ where: { userId } }),
       prisma.packageOrder.aggregate({
@@ -73,6 +73,11 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
       prisma.ledgerEntry.findMany({
         where: { wallet: { userId } },
         include: { ledgerTransaction: true, wallet: true },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      }),
+      prisma.packageOrder.findMany({
+        where: { userId },
         orderBy: { createdAt: 'desc' },
         take: 10,
       }),
@@ -118,6 +123,13 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
         amount: Number(e.amount),
         balanceAfter: Number(e.balanceAfter),
         createdAt: e.createdAt.toISOString(),
+      })),
+      recentTopups: recentTopups.map((t) => ({
+        id: t.id,
+        orderNumber: t.orderNumber,
+        amountUsdt: Number(t.amountUsdt),
+        status: t.status,
+        createdAt: t.createdAt.toISOString(),
       })),
     },
     meta: { timestamp: new Date().toISOString() },
