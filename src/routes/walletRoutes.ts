@@ -74,11 +74,21 @@ walletRouter.post('/verify-signature', async (req: Request, res: Response<ApiRes
     });
   } catch (err) {
     const code = err instanceof Error ? err.message : 'VERIFICATION_FAILED';
+    const messageMap: Record<string, string> = {
+      INVALID_CHALLENGE: 'Wallet authentication challenge not found. Please try again.',
+      CHALLENGE_ALREADY_USED: 'Wallet challenge already used. Please try again.',
+      CHALLENGE_EXPIRED: 'Wallet challenge expired. Please try again.',
+      CHALLENGE_MISMATCH: 'Wallet address or network mismatch during verification.',
+      INVALID_SIGNATURE: 'Invalid wallet signature format.',
+      SIGNATURE_ADDRESS_MISMATCH: 'Signed message does not match connected wallet address.',
+      SPONSOR_REQUIRED: 'A valid referral link (?ref=...) is required to register.',
+      SPONSOR_NOT_FOUND: 'Referral sponsor wallet or code was not found.',
+    };
     res.status(401).json({
       success: false,
       error: {
         code,
-        message: 'Wallet signature verification failed',
+        message: messageMap[code] ?? 'Wallet signature verification failed',
       },
       meta: { timestamp: new Date().toISOString() },
     });
