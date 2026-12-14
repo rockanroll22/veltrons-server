@@ -315,6 +315,54 @@ export async function claimReservedDownlineGlobalIncome(
   return { claimedSeats, claimedUsdt };
 }
 
+/**
+ * Automatically claims any unclaimed 15-Down reserved Global Team seats
+ * across all active package members (idempotent, safe to run on startup).
+ */
+export async function syncAllReservedGlobalSeats() {
+  if (!isDatabaseConfigured()) return { membersChecked: 0, totalClaimedSeats: 0, totalClaimedUsdt: 0 };
+  const activeRule = await getActiveRuleVersion();
+  return prisma.$transaction(
+    async (tx) => {
+      const [systemWallets, ruleRow, activeMembers] = await Promise.all([
+        ensureSystemPoolWallets(tx),
+        tx.rewardRuleVersion.findFirst({ orderBy: { versionNumber: 'desc' } }),
+        tx.user.findMany({
+          where: {
+            status: 'ACTIVE',
+            packageOrders: { some: { status: 'CONFIRMED' } },
+            userRoles: { none: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } } },
+          },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        }),
+      ]);
+
+      const globalPoolWalletId = systemWallets.get('GLOBAL_TEAM_POOL')!;
+      let totalClaimedSeats = 0;
+      let totalClaimedUsdt = 0;
+
+      for (const member of activeMembers) {
+        const claimed = await claimReservedDownlineGlobalIncome(tx, {
+          userId: member.id,
+          globalPoolWalletId,
+          ruleVersionId: ruleRow?.id,
+          config: activeRule.config,
+        });
+        totalClaimedSeats += claimed.claimedSeats;
+        totalClaimedUsdt = Math.round((totalClaimedUsdt + claimed.claimedUsdt) * 100) / 100;
+      }
+
+      return {
+        membersChecked: activeMembers.length,
+        totalClaimedSeats,
+        totalClaimedUsdt,
+      };
+    },
+    { maxWait: 10000, timeout: 30000 }
+  );
+}
+
 export async function processSimulatedTopup(params: {
   userId: string;
   amountUsdt: number;
