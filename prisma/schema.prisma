@@ -358,6 +358,7 @@ model PackageOrder {
   blockchainTransaction BlockchainTransaction? @relation(fields: [blockchainTransactionId], references: [id], onDelete: SetNull)
 
   @@index([userId, status])
+  @@index([status, createdAt])
   @@index([packageId])
   @@index([createdAt])
   @@map("package_orders")
@@ -385,6 +386,7 @@ model Wallet {
 
   @@unique([userId, walletType, currency, isSimulated])
   @@index([walletType])
+  @@index([userId, walletType])
   @@map("wallets")
 }
 
@@ -547,6 +549,7 @@ model WithdrawalRequest {
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId, status])
+  @@index([status, createdAt])
   @@index([createdAt])
   @@map("withdrawal_requests")
 }

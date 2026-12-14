@@ -191,7 +191,17 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       return;
     }
 
-    const [dbUsers, treasury, poolWallets] = await Promise.all([
+    const [
+      dbUsers,
+      treasury,
+      poolWallets,
+      depositAgg,
+      incomeAgg,
+      userMainWalletAgg,
+      userSalaryWalletAgg,
+      wdPaidAgg,
+      wdPendingAgg,
+    ] = await Promise.all([
       prisma.user.findMany({
         take: 100,
         orderBy: { createdAt: 'desc' },
@@ -206,6 +216,32 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       prisma.wallet.findMany({
         where: { userId: null },
         select: { walletType: true, balance: true, totalCredited: true, totalDebited: true },
+      }),
+      prisma.packageOrder.aggregate({
+        where: { status: 'CONFIRMED' },
+        _sum: { amountUsdt: true },
+        _count: true,
+      }),
+      prisma.incomeRecord.aggregate({
+        _sum: { grossAmount: true, netMainAmount: true },
+      }),
+      prisma.wallet.aggregate({
+        where: { userId: { not: null }, walletType: 'MAIN' },
+        _sum: { balance: true, totalCredited: true, totalDebited: true },
+      }),
+      prisma.wallet.aggregate({
+        where: { userId: { not: null }, walletType: 'SALARY_QUALIFICATION' },
+        _sum: { balance: true },
+      }),
+      prisma.withdrawalRequest.aggregate({
+        where: { status: { in: ['CONFIRMED', 'BROADCASTED'] } },
+        _sum: { amountUsdt: true, feeUsdt: true },
+        _count: true,
+      }),
+      prisma.withdrawalRequest.aggregate({
+        where: { status: { in: ['UNDER_REVIEW', 'REQUESTED'] } },
+        _sum: { amountUsdt: true, feeUsdt: true },
+        _count: true,
       }),
     ]);
 
@@ -239,6 +275,20 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
           totalCollectedUsdt: Number(p.totalCredited),
           totalPaidUsdt: Number(p.totalDebited),
         })),
+        financialSummary: {
+          totalDepositsUsdt: Number(depositAgg._sum.amountUsdt ?? 0),
+          totalDepositOrders: depositAgg._count,
+          totalGrossIncomeUsdt: Number(incomeAgg._sum.grossAmount ?? 0),
+          totalNetIncomeUsdt: Number(incomeAgg._sum.netMainAmount ?? 0),
+          totalUserCreditedUsdt: Number(userMainWalletAgg._sum.totalCredited ?? 0),
+          availableForWithdrawalUsdt: Number(userMainWalletAgg._sum.balance ?? 0),
+          totalSalaryLockedUsdt: Number(userSalaryWalletAgg._sum.balance ?? 0),
+          totalWithdrawnPaidUsdt: Number(wdPaidAgg._sum.amountUsdt ?? 0),
+          totalWithdrawnPendingUsdt: Number(wdPendingAgg._sum.amountUsdt ?? 0),
+          totalWithdrawalChargesUsdt:
+            Number(wdPaidAgg._sum.feeUsdt ?? 0) + Number(wdPendingAgg._sum.feeUsdt ?? 0),
+          totalWithdrawalCount: wdPaidAgg._count + wdPendingAgg._count,
+        },
       },
       meta: { timestamp: new Date().toISOString() },
     });
