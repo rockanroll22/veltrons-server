@@ -12,7 +12,7 @@ import {
 } from '../services/ledgerService';
 import { calculateWithdrawalPreview } from '../services/rewardCalculatorService';
 import { getActiveRuleVersion } from '../services/ruleConfigService';
-import { processSimulatedTopup } from '../services/topupService';
+import { distributeInstantTeamIncome, processSimulatedTopup } from '../services/topupService';
 import { executeHotWalletPayout, getTreasuryConfig } from '../services/treasuryService';
 import type { ApiResponse } from '../types/common';
 
@@ -536,7 +536,10 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
       });
 
       if (preview.reinvestSplit && preview.reinvestUsdt > 0) {
-        const systemWallets = await ensureSystemPoolWallets(tx);
+        const [systemWallets, ruleRow] = await Promise.all([
+          ensureSystemPoolWallets(tx),
+          tx.rewardRuleVersion.findFirst({ orderBy: { versionNumber: 'desc' } }),
+        ]);
         await postLedgerTransaction(tx, {
           eventType: 'WITHDRAWAL_REINVEST_40_60',
           description: `Auto-reinvest $${preview.reinvestUsdt} USDT (${config.topupSplit.salaryWalletPct}% Salary / ${config.topupSplit.systemDistributionPct}% System)`,
@@ -574,6 +577,17 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
               amount: preview.reinvestSplit.pools.diamondPool,
             },
           ],
+        });
+
+        await distributeInstantTeamIncome(tx, {
+          userId: req.actorId!,
+          sourceKey: idempotencyKey,
+          sourceLabel: `Withdrawal Reinvest ($${preview.reinvestUsdt})`,
+          systemPoolAmount: preview.reinvestSplit.systemPool,
+          globalPoolWalletId: systemWallets.get('GLOBAL_TEAM_POOL')!,
+          ruleVersionId: ruleRow?.id,
+          config,
+          metadata: { withdrawalIdempotencyKey: idempotencyKey },
         });
       }
 

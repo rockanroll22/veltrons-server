@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { acquireUserTransactionLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
+import type { BodhDynamicRuleConfig } from '../types/rules';
 import {
   applyDailyCapAndExcess,
   calculateTopupSplit,
@@ -11,6 +13,186 @@ import {
   postLedgerTransaction,
 } from './ledgerService';
 import { getActiveRuleVersion } from './ruleConfigService';
+
+/**
+ * Distributes instant L1-L9 Level Income and Global Team (15 Up + 15 Down)
+ * payouts from a 60% system pool allocation (used by both top-ups and 50% withdrawal reinvests).
+ */
+export async function distributeInstantTeamIncome(
+  tx: Prisma.TransactionClient,
+  params: {
+    userId: string;
+    sourceKey: string;
+    sourceLabel: string;
+    systemPoolAmount: number;
+    globalPoolWalletId: string;
+    ruleVersionId?: string;
+    config: BodhDynamicRuleConfig;
+    metadata?: Record<string, unknown>;
+  }
+): Promise<{
+  levelCommissionsPosted: number;
+  globalSeatsCredited: number;
+  globalTeamPaid: number;
+}> {
+  const { config } = params;
+  const uplines = await tx.memberClosure.findMany({
+    where: {
+      descendantId: params.userId,
+      depth: { gte: 1, lte: 9 },
+    },
+    orderBy: { depth: 'asc' },
+  });
+
+  let levelCommissionsPosted = 0;
+  for (const link of uplines) {
+    const levelCfg = config.levelIncome.levels.find((l) => l.level === link.depth);
+    if (!levelCfg || levelCfg.ratePct <= 0) continue;
+
+    const directCount = await tx.referral.count({
+      where: { sponsorId: link.ancestorId },
+    });
+    const maxUnlocked =
+      directCount >= 3
+        ? config.levelIncome.directLegUnlock.threeLegsMaxLevel
+        : directCount >= 2
+          ? config.levelIncome.directLegUnlock.twoLegsMaxLevel
+          : directCount >= 1
+            ? config.levelIncome.directLegUnlock.oneLegMaxLevel
+            : 0;
+
+    if (link.depth > maxUnlocked) continue;
+
+    const grossLevel =
+      Math.round(((params.systemPoolAmount * levelCfg.ratePct) / 100) * 100) / 100;
+    if (grossLevel <= 0) continue;
+
+    const capped = applyDailyCapAndExcess(
+      grossLevel,
+      config.general.normalDailyMainWalletCapUsdt,
+      config
+    );
+
+    const sponsorWallets = await ensureUserWallets(tx, link.ancestorId);
+    await postLedgerTransaction(tx, {
+      eventType: 'LEVEL_INCOME',
+      description: `L${link.depth} Level Income (${levelCfg.ratePct}% of $${params.systemPoolAmount.toFixed(2)}) · ${params.sourceLabel}`,
+      idempotencyKey: `${params.sourceKey}-L${link.depth}-${link.ancestorId}`,
+      ruleVersionId: params.ruleVersionId,
+      isSimulated: config.simulationOnly,
+      postings: [
+        {
+          walletId: sponsorWallets.get('MAIN')!,
+          direction: 'CREDIT',
+          amount: capped.mainWalletCredit,
+        },
+      ],
+    });
+
+    if (params.ruleVersionId) {
+      await tx.incomeRecord.create({
+        data: {
+          userId: link.ancestorId,
+          ruleVersionId: params.ruleVersionId,
+          incomeType: `LEVEL_L${link.depth}`,
+          grossAmount: grossLevel,
+          netMainAmount: capped.mainWalletCredit,
+          isSimulated: config.simulationOnly,
+          metadata: { fromUserId: params.userId, ...(params.metadata ?? {}) } as Prisma.InputJsonValue,
+        },
+      });
+    }
+    levelCommissionsPosted += 1;
+  }
+
+  let globalTeamPaid = 0;
+  let globalSeatsCredited = 0;
+  const perSeat =
+    Math.round(((params.systemPoolAmount * config.globalTeam.ratePerLevelPct) / 100) * 100) / 100;
+  const globalPoolWallet = await tx.wallet.findUniqueOrThrow({
+    where: { id: params.globalPoolWalletId },
+  });
+  let availableGlobalPool = Number(globalPoolWallet.balance);
+
+  if (perSeat > 0 && availableGlobalPool >= perSeat) {
+    const activeMembers = await tx.user.findMany({
+      where: {
+        status: 'ACTIVE',
+        userRoles: {
+          none: {
+            role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    const userIdx = activeMembers.findIndex((m) => m.id === params.userId);
+    if (userIdx !== -1) {
+      const seatTargets: string[] = [];
+      for (let up = 1; up <= config.globalTeam.uplineLevels; up++) {
+        const target = activeMembers[userIdx - up];
+        if (target) seatTargets.push(target.id);
+      }
+      for (let down = 1; down <= config.globalTeam.downlineLevels; down++) {
+        const target = activeMembers[userIdx + down];
+        if (target) seatTargets.push(target.id);
+      }
+
+      for (const seatUserId of seatTargets) {
+        if (seatUserId === params.userId || availableGlobalPool < perSeat) continue;
+        const capped = applyDailyCapAndExcess(
+          perSeat,
+          config.general.normalDailyMainWalletCapUsdt,
+          config
+        );
+        if (capped.mainWalletCredit <= 0) continue;
+
+        const seatWallets = await ensureUserWallets(tx, seatUserId);
+        await postLedgerTransaction(tx, {
+          eventType: 'GLOBAL_TEAM_INCOME',
+          description: `Global Team (15+15) instant payout · ${params.sourceLabel}`,
+          idempotencyKey: `GLOBAL-TEAM-${params.sourceKey}-${seatUserId}`,
+          ruleVersionId: params.ruleVersionId,
+          isSimulated: config.simulationOnly,
+          postings: [
+            {
+              walletId: params.globalPoolWalletId,
+              direction: 'DEBIT',
+              amount: capped.mainWalletCredit,
+            },
+            {
+              walletId: seatWallets.get('MAIN')!,
+              direction: 'CREDIT',
+              amount: capped.mainWalletCredit,
+            },
+          ],
+        });
+
+        if (params.ruleVersionId) {
+          await tx.incomeRecord.create({
+            data: {
+              userId: seatUserId,
+              ruleVersionId: params.ruleVersionId,
+              incomeType: 'GLOBAL_TEAM',
+              grossAmount: perSeat,
+              netMainAmount: capped.mainWalletCredit,
+              isSimulated: config.simulationOnly,
+              metadata: { fromUserId: params.userId, ...(params.metadata ?? {}) } as Prisma.InputJsonValue,
+            },
+          });
+        }
+
+        availableGlobalPool =
+          Math.round((availableGlobalPool - capped.mainWalletCredit) * 100) / 100;
+        globalTeamPaid = Math.round((globalTeamPaid + capped.mainWalletCredit) * 100) / 100;
+        globalSeatsCredited += 1;
+      }
+    }
+  }
+
+  return { levelCommissionsPosted, globalSeatsCredited, globalTeamPaid };
+}
 
 export async function processSimulatedTopup(params: {
   userId: string;
@@ -208,163 +390,18 @@ export async function processSimulatedTopup(params: {
       }
     }
 
-    // 3. Distribute L1–L9 Level Income up the Multi-Leg Upline Closure Table
-    const uplines = await tx.memberClosure.findMany({
-      where: {
-        descendantId: params.userId,
-        depth: { gte: 1, lte: 9 },
-      },
-      orderBy: { depth: 'asc' },
-    });
-
-    let levelCommissionsPosted = 0;
-    for (const link of uplines) {
-      const levelCfg = config.levelIncome.levels.find((l) => l.level === link.depth);
-      if (!levelCfg || levelCfg.ratePct <= 0) continue;
-
-      const directCount = await tx.referral.count({
-        where: { sponsorId: link.ancestorId },
-      });
-      const maxUnlocked =
-        directCount >= 3
-          ? config.levelIncome.directLegUnlock.threeLegsMaxLevel
-          : directCount >= 2
-            ? config.levelIncome.directLegUnlock.twoLegsMaxLevel
-            : directCount >= 1
-              ? config.levelIncome.directLegUnlock.oneLegMaxLevel
-              : 0;
-
-      if (link.depth > maxUnlocked) continue;
-
-      const grossLevel =
-        Math.round(((split.systemPool * levelCfg.ratePct) / 100) * 100) / 100;
-      if (grossLevel <= 0) continue;
-
-      const capped = applyDailyCapAndExcess(
-        grossLevel,
-        config.general.normalDailyMainWalletCapUsdt,
-        config
-      );
-
-      const sponsorWallets = await ensureUserWallets(tx, link.ancestorId);
-      await postLedgerTransaction(tx, {
-        eventType: 'LEVEL_INCOME',
-        description: `L${link.depth} Level Income (${levelCfg.ratePct}% of $${split.systemPool})`,
-        idempotencyKey: `${idempotencyKey}-L${link.depth}-${link.ancestorId}`,
+    // 3 & 4. Distribute Instant L1–L9 Level Income + Instant Global Team (15+15)
+    const { levelCommissionsPosted, globalSeatsCredited, globalTeamPaid } =
+      await distributeInstantTeamIncome(tx, {
+        userId: params.userId,
+        sourceKey: createdOrder.id,
+        sourceLabel: `Order ${orderNumber}`,
+        systemPoolAmount: split.systemPool,
+        globalPoolWalletId: systemWallets.get('GLOBAL_TEAM_POOL')!,
         ruleVersionId: ruleRow?.id,
-        isSimulated: config.simulationOnly,
-        postings: [
-          {
-            walletId: sponsorWallets.get('MAIN')!,
-            direction: 'CREDIT',
-            amount: capped.mainWalletCredit,
-          },
-        ],
+        config,
+        metadata: { orderId: createdOrder.id, orderNumber },
       });
-
-      if (ruleRow) {
-        await tx.incomeRecord.create({
-          data: {
-            userId: link.ancestorId,
-            ruleVersionId: ruleRow.id,
-            incomeType: `LEVEL_L${link.depth}`,
-            grossAmount: grossLevel,
-            netMainAmount: capped.mainWalletCredit,
-            isSimulated: config.simulationOnly,
-            metadata: { fromUserId: params.userId, orderNumber },
-          },
-        });
-      }
-      levelCommissionsPosted += 1;
-    }
-
-    // 4. Instant Global Team (15 Up + 15 Down) Payout directly to MAIN (Withdrawal) Wallets
-    let globalTeamPaid = 0;
-    let globalSeatsCredited = 0;
-    const perSeat =
-      Math.round(((split.systemPool * config.globalTeam.ratePerLevelPct) / 100) * 100) / 100;
-    const globalPoolWalletId = systemWallets.get('GLOBAL_TEAM_POOL')!;
-    const globalPoolWallet = await tx.wallet.findUniqueOrThrow({
-      where: { id: globalPoolWalletId },
-    });
-    let availableGlobalPool = Number(globalPoolWallet.balance);
-
-    if (perSeat > 0 && availableGlobalPool >= perSeat) {
-      const activeMembers = await tx.user.findMany({
-        where: {
-          status: 'ACTIVE',
-          userRoles: {
-            none: {
-              role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } },
-            },
-          },
-        },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
-      });
-      const userIdx = activeMembers.findIndex((m) => m.id === params.userId);
-      if (userIdx !== -1) {
-        const seatTargets: string[] = [];
-        for (let up = 1; up <= config.globalTeam.uplineLevels; up++) {
-          const target = activeMembers[userIdx - up];
-          if (target) seatTargets.push(target.id);
-        }
-        for (let down = 1; down <= config.globalTeam.downlineLevels; down++) {
-          const target = activeMembers[userIdx + down];
-          if (target) seatTargets.push(target.id);
-        }
-
-        for (const seatUserId of seatTargets) {
-          if (availableGlobalPool < perSeat) break;
-          const capped = applyDailyCapAndExcess(
-            perSeat,
-            config.general.normalDailyMainWalletCapUsdt,
-            config
-          );
-          if (capped.mainWalletCredit <= 0) continue;
-
-          const seatWallets = await ensureUserWallets(tx, seatUserId);
-          await postLedgerTransaction(tx, {
-            eventType: 'GLOBAL_TEAM_INCOME',
-            description: `Global Team (15+15) instant payout from order ${orderNumber}`,
-            idempotencyKey: `GLOBAL-TEAM-${createdOrder.id}-${seatUserId}`,
-            ruleVersionId: ruleRow?.id,
-            isSimulated: config.simulationOnly,
-            postings: [
-              {
-                walletId: globalPoolWalletId,
-                direction: 'DEBIT',
-                amount: capped.mainWalletCredit,
-              },
-              {
-                walletId: seatWallets.get('MAIN')!,
-                direction: 'CREDIT',
-                amount: capped.mainWalletCredit,
-              },
-            ],
-          });
-
-          if (ruleRow) {
-            await tx.incomeRecord.create({
-              data: {
-                userId: seatUserId,
-                ruleVersionId: ruleRow.id,
-                incomeType: 'GLOBAL_TEAM',
-                grossAmount: perSeat,
-                netMainAmount: capped.mainWalletCredit,
-                isSimulated: config.simulationOnly,
-                metadata: { fromUserId: params.userId, orderId: createdOrder.id, orderNumber },
-              },
-            });
-          }
-
-          availableGlobalPool =
-            Math.round((availableGlobalPool - capped.mainWalletCredit) * 100) / 100;
-          globalTeamPaid = Math.round((globalTeamPaid + capped.mainWalletCredit) * 100) / 100;
-          globalSeatsCredited += 1;
-        }
-      }
-    }
 
     // Mark order settled for Global Team so 12:00 AM cron does not double-pay
     await tx.ledgerTransaction.upsert({
