@@ -143,8 +143,54 @@ export async function verifyWalletSignature(params: {
         return existingWallet.user;
       }
 
+      const existingWalletAnyChain = await tx.walletAddress.findFirst({
+        where: { walletAddress: normalizedAddress },
+        include: { user: true },
+      });
+
+      const existingUserByWallet =
+        existingWalletAnyChain?.user ??
+        (await tx.user.findFirst({
+          where: {
+            OR: [
+              { referralCode: normalizedAddress },
+              { email: `${normalizedAddress}@wallet.veltrons.io` },
+            ],
+          },
+        }));
+
+      if (existingUserByWallet) {
+        await tx.walletAddress.upsert({
+          where: {
+            walletAddress_chainId: {
+              walletAddress: normalizedAddress,
+              chainId: params.chainId,
+            },
+          },
+          update: {
+            walletProvider: params.walletProvider,
+            verificationStatus: 'VERIFIED',
+            verifiedAt: now,
+          },
+          create: {
+            userId: existingUserByWallet.id,
+            walletAddress: normalizedAddress,
+            chainId: params.chainId,
+            walletProvider: params.walletProvider,
+            verificationStatus: 'VERIFIED',
+            isPrimary: false,
+            verifiedAt: now,
+          },
+        });
+        return existingUserByWallet;
+      }
+
       const shortHex = normalizedAddress.slice(2, 8).toUpperCase();
-      const memberCode = `VELT-${shortHex}`;
+      let memberCode = `VELT-${shortHex}`;
+      const existingCode = await tx.user.findUnique({ where: { memberCode } });
+      if (existingCode) {
+        memberCode = `VELT-${normalizedAddress.slice(2, 10).toUpperCase()}`;
+      }
       const newUser = await tx.user.create({
         data: {
           memberCode,
