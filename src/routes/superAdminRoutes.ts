@@ -294,6 +294,202 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     });
   });
 
+  // Full User Detail Modal endpoint (Super Admin & Developer)
+  router.get('/users/:userId/details', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    const targetUserId = String(req.params.userId ?? '');
+    if (!isDatabaseConfigured()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DB_REQUIRED', message: 'Database required for user details.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const [
+      user,
+      myReferral,
+      treasury,
+      orders,
+      withdrawals,
+      incomeRecords,
+      incomeByType,
+      directReferrals,
+      teamCount,
+    ] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: targetUserId },
+        include: {
+          walletAddresses: { take: 1 },
+          wallets: true,
+          salaryCycles: { orderBy: { createdAt: 'desc' }, take: 5 },
+          salaryQualifications: { orderBy: { createdAt: 'desc' }, take: 5 },
+          vipMemberships: { orderBy: { vipLevel: 'desc' }, take: 5 },
+          diamondMemberships: { orderBy: { createdAt: 'desc' }, take: 5 },
+        },
+      }),
+      prisma.referral.findUnique({
+        where: { userId: targetUserId },
+        include: {
+          sponsor: { include: { walletAddresses: { take: 1 } } },
+        },
+      }),
+      getTreasuryConfig(),
+      prisma.packageOrder.findMany({
+        where: { userId: targetUserId },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.withdrawalRequest.findMany({
+        where: { userId: targetUserId },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.incomeRecord.findMany({
+        where: { userId: targetUserId },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.incomeRecord.groupBy({
+        by: ['incomeType'],
+        where: { userId: targetUserId },
+        _sum: { grossAmount: true, netMainAmount: true },
+        _count: true,
+      }),
+      prisma.referral.findMany({
+        where: { sponsorId: targetUserId },
+        include: {
+          member: {
+            include: {
+              walletAddresses: { take: 1 },
+              packageOrders: { where: { status: 'CONFIRMED' }, select: { amountUsdt: true } },
+            },
+          },
+        },
+        orderBy: { joinedAt: 'desc' },
+      }),
+      prisma.memberClosure.count({ where: { ancestorId: targetUserId } }),
+    ]);
+
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'USER_NOT_FOUND', message: 'User not found.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const confirmedOrders = orders.filter((o) => o.status === 'CONFIRMED');
+    const firstConfirmedOrder = confirmedOrders[confirmedOrders.length - 1] ?? null;
+    const totalTopupUsdt = confirmedOrders.reduce((s, o) => s + Number(o.amountUsdt), 0);
+    const mainWallet = user.wallets.find((w) => w.walletType === 'MAIN');
+    const salaryWallet = user.wallets.find((w) => w.walletType === 'SALARY_QUALIFICATION');
+    const activeCycle = user.salaryCycles.find((c) => c.status === 'IN_PROGRESS');
+    const latestQual = user.salaryQualifications[0];
+
+    const totalGrossEarned = incomeByType.reduce(
+      (s, g) => s + Number(g._sum.grossAmount ?? 0),
+      0
+    );
+    const totalNetEarned = incomeByType.reduce(
+      (s, g) => s + Number(g._sum.netMainAmount ?? 0),
+      0
+    );
+    const totalWithdrawnPaid = withdrawals
+      .filter((w) => w.status === 'CONFIRMED' || w.status === 'BROADCASTED')
+      .reduce((s, w) => s + Number(w.amountUsdt), 0);
+    const totalWithdrawnPending = withdrawals
+      .filter((w) => w.status === 'UNDER_REVIEW' || w.status === 'REQUESTED')
+      .reduce((s, w) => s + Number(w.amountUsdt), 0);
+    const totalWithdrawalFees = withdrawals
+      .filter((w) => w.status !== 'REJECTED')
+      .reduce((s, w) => s + Number(w.feeUsdt), 0);
+
+    res.json({
+      success: true,
+      data: {
+        user: {
+          id: user.id,
+          memberCode: user.memberCode,
+          walletAddress: user.walletAddresses[0]?.walletAddress ?? user.referralCode,
+          referralCode: user.referralCode,
+          status: user.status,
+          isActivePackageUser: totalTopupUsdt > 0,
+          isWithdrawalBlocked: treasury.blockedWithdrawalUserIds.includes(user.id),
+          joinedAt: user.createdAt.toISOString(),
+          activatedAt:
+            firstConfirmedOrder?.confirmedAt?.toISOString() ??
+            firstConfirmedOrder?.createdAt?.toISOString() ??
+            null,
+          sponsoredBy: myReferral?.sponsor
+            ? {
+                memberCode: myReferral.sponsor.memberCode,
+                walletAddress:
+                  myReferral.sponsor.walletAddresses[0]?.walletAddress ??
+                  myReferral.sponsor.referralCode,
+              }
+            : null,
+          mainWalletUsdt: Number(mainWallet?.balance ?? 0),
+          mainWalletTotalCredited: Number(mainWallet?.totalCredited ?? 0),
+          mainWalletTotalDebited: Number(mainWallet?.totalDebited ?? 0),
+          salaryWalletUsdt: Number(salaryWallet?.balance ?? 0),
+          totalTopupUsdt,
+          qualifiedDailySalaryUsdt: Number(latestQual?.dailySalary ?? activeCycle?.dailySalary ?? 0),
+          salaryCycleStatus: activeCycle?.status ?? null,
+          salaryCycleEndsAt: activeCycle?.endsAt?.toISOString() ?? null,
+          vipLevel: user.vipMemberships[0]?.vipLevel ?? 0,
+          diamondTier: user.diamondMemberships[0]?.diamondTier ?? null,
+          directLegsCount: directReferrals.length,
+          totalTeamSize: teamCount,
+          totalGrossEarnedUsdt: totalGrossEarned,
+          totalNetEarnedUsdt: totalNetEarned,
+          totalWithdrawnPaidUsdt: totalWithdrawnPaid,
+          totalWithdrawnPendingUsdt: totalWithdrawnPending,
+          totalWithdrawalFeesUsdt: totalWithdrawalFees,
+        },
+        incomeSummary: incomeByType.map((g) => ({
+          incomeType: g.incomeType,
+          count: g._count,
+          grossUsdt: Number(g._sum.grossAmount ?? 0),
+          netUsdt: Number(g._sum.netMainAmount ?? 0),
+        })),
+        deposits: orders.map((o) => ({
+          id: o.id,
+          orderNumber: o.orderNumber,
+          amountUsdt: Number(o.amountUsdt),
+          status: o.status,
+          createdAt: o.createdAt.toISOString(),
+        })),
+        withdrawals: withdrawals.map((w) => ({
+          id: w.id,
+          amountUsdt: Number(w.amountUsdt),
+          feeUsdt: Number(w.feeUsdt),
+          destinationWallet: w.destinationWallet,
+          status: w.status,
+          txHash: w.txHash,
+          createdAt: w.createdAt.toISOString(),
+        })),
+        incomeRecords: incomeRecords.map((r) => ({
+          id: r.id,
+          incomeType: r.incomeType,
+          grossAmount: Number(r.grossAmount),
+          netMainAmount: Number(r.netMainAmount),
+          isSimulated: r.isSimulated,
+          createdAt: r.createdAt.toISOString(),
+        })),
+        directLegs: directReferrals.map((r, idx) => ({
+          legNumber: idx + 1,
+          memberCode: r.member.memberCode,
+          walletAddress: r.member.walletAddresses[0]?.walletAddress ?? r.member.referralCode,
+          joinedAt: r.joinedAt.toISOString(),
+          totalTopupUsdt: r.member.packageOrders.reduce((s, o) => s + Number(o.amountUsdt), 0),
+        })),
+      },
+      meta: { timestamp: new Date().toISOString() },
+    });
+  });
+
   // Update a user's wallet address + referral ID (Super Admin & Developer only; old wallet is removed everywhere)
   router.post('/users/:userId/wallet', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     const rawWallet = typeof req.body?.walletAddress === 'string' ? req.body.walletAddress.trim() : '';
