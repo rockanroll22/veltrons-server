@@ -227,11 +227,15 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const [records, activeMembers] = await Promise.all([
+  const [records, globalTeamRecords, activeMembers] = await Promise.all([
     prisma.incomeRecord.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
       take: 100,
+    }),
+    prisma.incomeRecord.findMany({
+      where: { userId, incomeType: 'GLOBAL_TEAM' },
+      select: { netMainAmount: true, metadata: true },
     }),
     prisma.user.findMany({
       where: {
@@ -251,11 +255,22 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
 
   const totalEarnedUsdt = records.reduce((s, r) => s + Number(r.netMainAmount), 0);
 
+  const earnedFromUserMap = new Map<string, number>();
+  for (const rec of globalTeamRecords) {
+    const meta = rec.metadata as Record<string, unknown> | null;
+    const fromUserId = typeof meta?.fromUserId === 'string' ? meta.fromUserId : null;
+    if (fromUserId) {
+      earnedFromUserMap.set(
+        fromUserId,
+        Math.round(((earnedFromUserMap.get(fromUserId) ?? 0) + Number(rec.netMainAmount)) * 100) /
+          100
+      );
+    }
+  }
+
   const myIndex = activeMembers.findIndex((m) => m.id === userId);
   const upCount = activeRule.config.globalTeam.uplineLevels;
   const downCount = activeRule.config.globalTeam.downlineLevels;
-  const sysPct = activeRule.config.topupSplit.systemDistributionPct / 100;
-  const perSeatPct = activeRule.config.globalTeam.ratePerLevelPct / 100;
 
   const globalSeats =
     myIndex === -1
@@ -269,10 +284,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
               (sum, o) => sum + Number(o.amountUsdt),
               0
             );
-            const earnedFromSeatUsdt =
-              offset === 0
-                ? 0
-                : Math.round(totalTopupUsdt * sysPct * perSeatPct * 100) / 100;
+            const earnedFromSeatUsdt = offset === 0 ? 0 : (earnedFromUserMap.get(m.id) ?? 0);
             return {
               offset,
               seatNumber: actualIdx + 1,
