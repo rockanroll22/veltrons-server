@@ -38,7 +38,7 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
   const userId = req.actorId!;
   const activeRule = await getActiveRuleVersion();
 
-  if (!isDatabaseConfigured()) {
+  if (!isDatabaseConfigured() || userId.startsWith('UNREGISTERED:')) {
     res.json({
       success: true,
       data: {
@@ -139,7 +139,7 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
 memberRouter.get('/network', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
   const userId = req.actorId!;
 
-  if (!isDatabaseConfigured()) {
+  if (!isDatabaseConfigured() || userId.startsWith('UNREGISTERED:')) {
     res.json({
       success: true,
       data: { directLegs: [], levelCounts: [], totalTeamSize: 0 },
@@ -212,7 +212,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
   const userId = req.actorId!;
   const activeRule = await getActiveRuleVersion();
 
-  if (!isDatabaseConfigured()) {
+  if (!isDatabaseConfigured() || userId.startsWith('UNREGISTERED:')) {
     res.json({
       success: true,
       data: {
@@ -429,6 +429,7 @@ memberRouter.post('/topup', async (req: AuthenticatedRequest, res: Response<ApiR
       amountUsdt: parsed.data.amountUsdt,
       txHash,
       sponsorCode: parsed.data.sponsorCode,
+      walletAddress: req.walletAddress,
     });
 
     res.json({
@@ -472,7 +473,7 @@ memberRouter.get('/withdrawals', async (req: AuthenticatedRequest, res: Response
   const userId = req.actorId!;
   const activeRule = await getActiveRuleVersion();
 
-  if (!isDatabaseConfigured()) {
+  if (!isDatabaseConfigured() || userId.startsWith('UNREGISTERED:')) {
     res.json({
       success: true,
       data: {
@@ -581,10 +582,13 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
-  if (!isDatabaseConfigured()) {
+  if (!isDatabaseConfigured() || req.actorId!.startsWith('UNREGISTERED:')) {
     res.status(400).json({
       success: false,
-      error: { code: 'DB_REQUIRED', message: 'Database required for withdrawals' },
+      error: {
+        code: 'ACCOUNT_NOT_ACTIVATED',
+        message: 'Please complete your first package top-up to activate your account.',
+      },
       meta: { timestamp: new Date().toISOString() },
     });
     return;

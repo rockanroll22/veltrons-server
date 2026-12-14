@@ -22,6 +22,7 @@ export interface VerifiedWalletSession {
   walletProvider: string;
   userType: 'USER' | 'ACTIVE_PACKAGE_USER';
   verifiedAt: string;
+  isRegistered?: boolean;
 }
 
 const challengeStore = new Map<string, WalletChallengeRecord>();
@@ -140,7 +141,7 @@ export async function verifyWalletSignature(params: {
             verifiedAt: now,
           },
         });
-        return existingWallet.user;
+        return { user: existingWallet.user, isRegistered: true };
       }
 
       const existingWalletAnyChain = await tx.walletAddress.findFirst({
@@ -182,102 +183,51 @@ export async function verifyWalletSignature(params: {
             verifiedAt: now,
           },
         });
-        return existingUserByWallet;
+        return { user: existingUserByWallet, isRegistered: true };
       }
 
-      const shortHex = normalizedAddress.slice(2, 8).toUpperCase();
-      let memberCode = `VELT-${shortHex}`;
-      const existingCode = await tx.user.findUnique({ where: { memberCode } });
-      if (existingCode) {
-        memberCode = `VELT-${normalizedAddress.slice(2, 10).toUpperCase()}`;
-      }
-      const newUser = await tx.user.create({
-        data: {
-          memberCode,
-          referralCode: normalizedAddress,
-          email: `${normalizedAddress}@wallet.veltrons.io`,
-          passwordHash: 'WALLET_ONLY_AUTH',
-          status: 'ACTIVE',
-          walletAddresses: {
-            create: {
-              walletAddress: normalizedAddress,
-              chainId: params.chainId,
-              walletProvider: params.walletProvider,
-              verificationStatus: 'VERIFIED',
-              isPrimary: true,
-              verifiedAt: now,
-            },
-          },
-          wallets: {
-            createMany: {
-              data: [
-                { walletType: 'MAIN', currency: 'USDT', isSimulated: true },
-                { walletType: 'SALARY_QUALIFICATION', currency: 'USDT', isSimulated: true },
-              ],
-            },
-          },
-        },
-      });
-
-      // Multi-Leg Sponsor Referral + Closure Table (up to 30 levels, cycle-safe)
-      const rawRef = params.referralCode?.trim().toLowerCase();
-      if (rawRef && rawRef !== normalizedAddress && rawRef !== memberCode.toLowerCase()) {
-        const sponsor = await tx.user.findFirst({
-          where: {
-            OR: [
-              { referralCode: rawRef },
-              { memberCode: rawRef.toUpperCase() },
-            ],
-          },
-        });
-
-        if (sponsor && sponsor.id !== newUser.id) {
-          await tx.referral.create({
-            data: {
-              userId: newUser.id,
-              sponsorId: sponsor.id,
-              status: 'ACTIVE',
-            },
-          });
-
-          const sponsorAncestors = await tx.memberClosure.findMany({
-            where: { descendantId: sponsor.id, depth: { lt: 30 } },
-          });
-
-          const closureRows = [
-            { ancestorId: sponsor.id, descendantId: newUser.id, depth: 1 },
-            ...sponsorAncestors.map((a) => ({
-              ancestorId: a.ancestorId,
-              descendantId: newUser.id,
-              depth: a.depth + 1,
-            })),
-          ];
-
-          await tx.memberClosure.createMany({
-            data: closureRows,
-            skipDuplicates: true,
-          });
-        }
-      }
-
-      return newUser;
+      // Do NOT register/save new users on wallet connect alone — registration happens on first Top-Up
+      return { user: null, isRegistered: false };
     });
 
+    if (!result.isRegistered || !result.user) {
+      const unregisteredId = `UNREGISTERED:${normalizedAddress}`;
+      return {
+        token: signAuthToken({
+          sub: unregisteredId,
+          role: 'USER',
+          memberCode: 'NOT_REGISTERED',
+          walletAddress: normalizedAddress,
+        }),
+        userId: unregisteredId,
+        memberCode: 'NOT_REGISTERED',
+        referralCode: normalizedAddress,
+        walletAddress: normalizedAddress,
+        chainId: params.chainId,
+        walletProvider: params.walletProvider,
+        userType: 'USER',
+        verifiedAt: now.toISOString(),
+        isRegistered: false,
+      };
+    }
+
+    const activeUser = result.user;
     return {
       token: signAuthToken({
-        sub: result.id,
+        sub: activeUser.id,
         role: 'USER',
-        memberCode: result.memberCode,
+        memberCode: activeUser.memberCode,
         walletAddress: normalizedAddress,
       }),
-      userId: result.id,
-      memberCode: result.memberCode,
-      referralCode: result.referralCode,
+      userId: activeUser.id,
+      memberCode: activeUser.memberCode,
+      referralCode: activeUser.referralCode,
       walletAddress: normalizedAddress,
       chainId: params.chainId,
       walletProvider: params.walletProvider,
       userType: 'USER',
       verifiedAt: now.toISOString(),
+      isRegistered: true,
     };
   }
 

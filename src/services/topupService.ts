@@ -13,6 +13,7 @@ import {
   postLedgerTransaction,
 } from './ledgerService';
 import { getActiveRuleVersion } from './ruleConfigService';
+import { signAuthToken } from './jwtService';
 
 /**
  * Distributes instant L1-L9 Level Income and Global Team (15 Up + 15 Down)
@@ -319,6 +320,7 @@ export async function processSimulatedTopup(params: {
   amountUsdt: number;
   txHash?: string;
   sponsorCode?: string;
+  walletAddress?: string;
 }) {
   const activeRule = await getActiveRuleVersion();
   const { config } = activeRule;
@@ -341,6 +343,112 @@ export async function processSimulatedTopup(params: {
   }
 
   return prisma.$transaction(async (tx) => {
+    let newlyRegisteredSession: {
+      token: string;
+      userId: string;
+      memberCode: string;
+      referralCode: string;
+      walletAddress: string;
+      chainId: number;
+      walletProvider: string;
+      userType: 'ACTIVE_PACKAGE_USER';
+      verifiedAt: string;
+      isRegistered: boolean;
+    } | null = null;
+
+    if (params.userId.startsWith('UNREGISTERED:')) {
+      const normalizedAddress = (
+        params.walletAddress || params.userId.slice('UNREGISTERED:'.length)
+      ).toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(normalizedAddress)) {
+        throw new Error('Invalid wallet address for registration.');
+      }
+
+      let userRecord = await tx.user.findFirst({
+        where: {
+          OR: [
+            { referralCode: normalizedAddress },
+            { email: `${normalizedAddress}@wallet.veltrons.io` },
+            { walletAddresses: { some: { walletAddress: normalizedAddress } } },
+          ],
+        },
+        select: { id: true, memberCode: true, referralCode: true },
+      });
+
+      if (!userRecord) {
+        const nonStaffWhere = {
+          userRoles: { none: { role: { name: { in: ['ADMIN' as const, 'SUPER_ADMIN' as const] } } } },
+        };
+        const totalMembers = await tx.user.count({ where: nonStaffWhere });
+        const rawSponsor = params.sponsorCode?.trim();
+        if (totalMembers > 0 && !rawSponsor) {
+          throw new Error(
+            'A valid sponsor wallet address or referral ID is required to join and activate.'
+          );
+        }
+
+        const shortHex = normalizedAddress.slice(2, 8).toUpperCase();
+        let memberCode = `VELT-${shortHex}`;
+        const existingCode = await tx.user.findUnique({ where: { memberCode } });
+        if (existingCode) {
+          memberCode = `VELT-${normalizedAddress.slice(2, 10).toUpperCase()}`;
+        }
+
+        const now = new Date();
+        userRecord = await tx.user.create({
+          data: {
+            memberCode,
+            referralCode: normalizedAddress,
+            email: `${normalizedAddress}@wallet.veltrons.io`,
+            passwordHash: 'WALLET_ONLY_AUTH',
+            status: 'ACTIVE',
+            walletAddresses: {
+              create: {
+                walletAddress: normalizedAddress,
+                chainId: 56,
+                walletProvider: 'TOKENPOCKET',
+                verificationStatus: 'VERIFIED',
+                isPrimary: true,
+                verifiedAt: now,
+              },
+            },
+            wallets: {
+              createMany: {
+                data: [
+                  { walletType: 'MAIN', currency: 'USDT', isSimulated: config.simulationOnly },
+                  {
+                    walletType: 'SALARY_QUALIFICATION',
+                    currency: 'USDT',
+                    isSimulated: config.simulationOnly,
+                  },
+                ],
+              },
+            },
+          },
+          select: { id: true, memberCode: true, referralCode: true },
+        });
+      }
+
+      params = { ...params, userId: userRecord.id };
+      newlyRegisteredSession = {
+        token: signAuthToken({
+          sub: userRecord.id,
+          role: 'USER',
+          memberCode: userRecord.memberCode,
+          walletAddress: normalizedAddress,
+        }),
+        userId: userRecord.id,
+        memberCode: userRecord.memberCode,
+        referralCode: userRecord.referralCode,
+        walletAddress: normalizedAddress,
+        chainId: 56,
+        walletProvider: 'TOKENPOCKET',
+        userType: 'ACTIVE_PACKAGE_USER',
+        verifiedAt: new Date().toISOString(),
+        isRegistered: true,
+      };
+    }
+
     await acquireUserTransactionLock(tx, params.userId);
 
     // Enforce mandatory sponsor/referral for activation (except the root/first user)
@@ -562,6 +670,7 @@ export async function processSimulatedTopup(params: {
       globalSeatsCredited: globalSeatsCredited + claimedSeats,
       globalTeamPaid: Math.round((globalTeamPaid + claimedUsdt) * 100) / 100,
       isSimulated: config.simulationOnly,
+      ...(newlyRegisteredSession ? { session: newlyRegisteredSession } : {}),
     };
   }, { maxWait: 10000, timeout: 30000 });
 }
