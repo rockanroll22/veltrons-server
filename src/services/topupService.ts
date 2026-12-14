@@ -195,7 +195,7 @@ export async function distributeInstantTeamIncome(
   return { levelCommissionsPosted, globalSeatsCredited, globalTeamPaid };
 }
 
-async function claimReservedDownlineGlobalIncome(
+export async function claimReservedDownlineGlobalIncome(
   tx: Prisma.TransactionClient,
   params: {
     userId: string;

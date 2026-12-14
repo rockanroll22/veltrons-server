@@ -18,7 +18,12 @@ import {
   runDailyMidnightSettlement,
 } from '../services/dailySettlementService';
 import { seedDemo20DaysInDatabase } from '../services/demoSeedService';
-import { ensureUserWallets, postLedgerTransaction } from '../services/ledgerService';
+import { claimReservedDownlineGlobalIncome } from '../services/topupService';
+import {
+  ensureSystemPoolWallets,
+  ensureUserWallets,
+  postLedgerTransaction,
+} from '../services/ledgerService';
 import {
   executeHotWalletPayout,
   getHotWalletStatus,
@@ -756,6 +761,88 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
         error: {
           code: 'SETTLEMENT_FAILED',
           message: err instanceof Error ? err.message : 'Daily settlement failed',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
+  // Developer ONLY: Sync / claim any unclaimed 15-Down reserved Global Team seats for all active users
+  router.post('/developer/sync-global-seats', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    if (req.userType !== 'DEVELOPER') {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Only Developer can sync Global Team seats.',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    if (!isDatabaseConfigured()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DB_REQUIRED', message: 'Database connection required.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    try {
+      const activeRule = await getActiveRuleVersion();
+      const result = await prisma.$transaction(
+        async (tx) => {
+          const [systemWallets, ruleRow, activeMembers] = await Promise.all([
+            ensureSystemPoolWallets(tx),
+            tx.rewardRuleVersion.findFirst({ orderBy: { versionNumber: 'desc' } }),
+            tx.user.findMany({
+              where: {
+                status: 'ACTIVE',
+                packageOrders: { some: { status: 'CONFIRMED' } },
+                userRoles: { none: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } } },
+              },
+              orderBy: { createdAt: 'asc' },
+              select: { id: true },
+            }),
+          ]);
+
+          const globalPoolWalletId = systemWallets.get('GLOBAL_TEAM_POOL')!;
+          let totalClaimedSeats = 0;
+          let totalClaimedUsdt = 0;
+
+          for (const member of activeMembers) {
+            const claimed = await claimReservedDownlineGlobalIncome(tx, {
+              userId: member.id,
+              globalPoolWalletId,
+              ruleVersionId: ruleRow?.id,
+              config: activeRule.config,
+            });
+            totalClaimedSeats += claimed.claimedSeats;
+            totalClaimedUsdt = Math.round((totalClaimedUsdt + claimed.claimedUsdt) * 100) / 100;
+          }
+
+          return {
+            membersChecked: activeMembers.length,
+            totalClaimedSeats,
+            totalClaimedUsdt,
+          };
+        },
+        { maxWait: 10000, timeout: 30000 }
+      );
+
+      res.json({
+        success: true,
+        data: result,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'SYNC_GLOBAL_FAILED',
+          message: err instanceof Error ? err.message : 'Failed to sync Global Team seats',
         },
         meta: { timestamp: new Date().toISOString() },
       });
