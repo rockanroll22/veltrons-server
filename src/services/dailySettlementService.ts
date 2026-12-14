@@ -309,11 +309,11 @@ export async function runDailyMidnightSettlement(
       select: { userId: true, balance: true },
     }),
     prisma.wallet.findMany({
-      where: { walletType: 'MAIN', userId: { not: null }, isSimulated: true },
+      where: { walletType: 'MAIN', userId: { not: null } },
       select: { id: true, userId: true, balance: true },
     }),
     prisma.wallet.findMany({
-      where: { userId: null, isSimulated: true },
+      where: { userId: null },
       select: { id: true, balance: true },
     }),
   ]);

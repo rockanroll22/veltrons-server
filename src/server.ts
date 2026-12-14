@@ -4,6 +4,7 @@ import { createApp } from './app';
 import { env } from './config/env';
 import { runDailyMidnightSettlement } from './services/dailySettlementService';
 import { syncAllReservedGlobalSeats } from './services/topupService';
+import { mergeDuplicateWallets } from './services/ledgerService';
 
 function startMidnightSettlementScheduler() {
   const scheduleNext = () => {
@@ -50,14 +51,20 @@ io.on('connection', (socket) => {
 
 server.listen(env.API_PORT, () => {
   console.log(`BODH API listening on port ${env.API_PORT} (${env.NODE_ENV})`);
-  syncAllReservedGlobalSeats()
+  mergeDuplicateWallets()
+    .then((m) => {
+      if (m.mergedGroups > 0) {
+        console.log('[Startup] Merged duplicate wallets:', m);
+      }
+      return syncAllReservedGlobalSeats();
+    })
     .then((res) => {
       if (res.totalClaimedSeats > 0) {
         console.log('[Startup] Auto-claimed reserved Global Team seats:', res);
       }
     })
     .catch((err) => {
-      console.error('[Startup] Reserved Global Team sync failed:', err);
+      console.error('[Startup] Wallet merge / Global Team sync failed:', err);
     });
   if (env.CRON_ENABLED) {
     startMidnightSettlementScheduler();

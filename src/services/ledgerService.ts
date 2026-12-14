@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { LedgerEntryDirection, Prisma, WalletType } from '@prisma/client';
+import { isDatabaseConfigured, prisma } from '../lib/prisma';
 
 const SYSTEM_POOL_TYPES: WalletType[] = [
   'SYSTEM_DISTRIBUTION',
@@ -12,17 +13,20 @@ const SYSTEM_POOL_TYPES: WalletType[] = [
 
 export async function ensureSystemPoolWallets(tx: Prisma.TransactionClient) {
   const existing = await tx.wallet.findMany({
-    where: { userId: null, walletType: { in: SYSTEM_POOL_TYPES }, currency: 'USDT', isSimulated: true },
+    where: { userId: null, walletType: { in: SYSTEM_POOL_TYPES }, currency: 'USDT' },
+    orderBy: [{ balance: 'desc' }, { createdAt: 'asc' }],
   });
   const map = new Map<WalletType, string>();
   for (const w of existing) {
-    map.set(w.walletType, w.id);
+    if (!map.has(w.walletType)) {
+      map.set(w.walletType, w.id);
+    }
   }
 
   for (const walletType of SYSTEM_POOL_TYPES) {
     if (!map.has(walletType)) {
       const created = await tx.wallet.create({
-        data: { userId: null, walletType, currency: 'USDT', isSimulated: true },
+        data: { userId: null, walletType, currency: 'USDT', isSimulated: false },
       });
       map.set(walletType, created.id);
     }
@@ -34,17 +38,20 @@ export async function ensureSystemPoolWallets(tx: Prisma.TransactionClient) {
 export async function ensureUserWallets(tx: Prisma.TransactionClient, userId: string) {
   const types: WalletType[] = ['MAIN', 'SALARY_QUALIFICATION'];
   const existing = await tx.wallet.findMany({
-    where: { userId, walletType: { in: types }, currency: 'USDT', isSimulated: true },
+    where: { userId, walletType: { in: types }, currency: 'USDT' },
+    orderBy: [{ balance: 'desc' }, { totalCredited: 'desc' }, { createdAt: 'asc' }],
   });
   const map = new Map<WalletType, string>();
   for (const w of existing) {
-    map.set(w.walletType, w.id);
+    if (!map.has(w.walletType)) {
+      map.set(w.walletType, w.id);
+    }
   }
 
   for (const walletType of types) {
     if (!map.has(walletType)) {
       const created = await tx.wallet.create({
-        data: { userId, walletType, currency: 'USDT', isSimulated: true },
+        data: { userId, walletType, currency: 'USDT', isSimulated: false },
       });
       map.set(walletType, created.id);
     }
@@ -125,4 +132,58 @@ export async function postLedgerTransaction(
   }
 
   return ledgerTx;
+}
+
+/**
+ * Merges any duplicate (userId, walletType) or (null, walletType) wallets created
+ * when switching between Simulation and Live Mode.
+ */
+export async function mergeDuplicateWallets() {
+  if (!isDatabaseConfigured()) return { mergedGroups: 0 };
+  return prisma.$transaction(async (tx) => {
+    const allWallets = await tx.wallet.findMany({
+      orderBy: [{ balance: 'desc' }, { totalCredited: 'desc' }, { createdAt: 'asc' }],
+    });
+    const grouped = new Map<string, typeof allWallets>();
+    for (const w of allWallets) {
+      const key = `${w.userId ?? 'SYSTEM'}:${w.walletType}:${w.currency}`;
+      const list = grouped.get(key) ?? [];
+      list.push(w);
+      grouped.set(key, list);
+    }
+
+    let mergedGroups = 0;
+    for (const group of grouped.values()) {
+      if (group.length <= 1) continue;
+      const [primary, ...duplicates] = group;
+      let extraBalance = 0;
+      let extraCredited = 0;
+      let extraDebited = 0;
+
+      for (const dup of duplicates) {
+        extraBalance += Number(dup.balance);
+        extraCredited += Number(dup.totalCredited);
+        extraDebited += Number(dup.totalDebited);
+        await tx.ledgerEntry.updateMany({
+          where: { walletId: dup.id },
+          data: { walletId: primary.id },
+        });
+        await tx.wallet.delete({ where: { id: dup.id } });
+      }
+
+      if (extraBalance !== 0 || extraCredited !== 0 || extraDebited !== 0) {
+        await tx.wallet.update({
+          where: { id: primary.id },
+          data: {
+            balance: Number(primary.balance) + extraBalance,
+            totalCredited: Number(primary.totalCredited) + extraCredited,
+            totalDebited: Number(primary.totalDebited) + extraDebited,
+          },
+        });
+      }
+      mergedGroups += 1;
+    }
+
+    return { mergedGroups };
+  });
 }
