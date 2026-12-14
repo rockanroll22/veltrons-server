@@ -248,17 +248,29 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
         memberCode: true,
         referralCode: true,
         walletAddresses: { take: 1, select: { walletAddress: true } },
-        packageOrders: { where: { status: 'CONFIRMED' }, select: { amountUsdt: true } },
+        packageOrders: { where: { status: 'CONFIRMED' }, select: { id: true, amountUsdt: true } },
       },
     }),
   ]);
 
   const totalEarnedUsdt = records.reduce((s, r) => s + Number(r.netMainAmount), 0);
 
+  const orderToUserMap = new Map<string, string>();
+  for (const m of activeMembers) {
+    for (const o of m.packageOrders) {
+      orderToUserMap.set(o.id, m.id);
+    }
+  }
+
   const earnedFromUserMap = new Map<string, number>();
   for (const rec of globalTeamRecords) {
     const meta = rec.metadata as Record<string, unknown> | null;
-    const fromUserId = typeof meta?.fromUserId === 'string' ? meta.fromUserId : null;
+    const fromUserId =
+      typeof meta?.fromUserId === 'string'
+        ? meta.fromUserId
+        : typeof meta?.orderId === 'string'
+          ? (orderToUserMap.get(meta.orderId) ?? null)
+          : null;
     if (fromUserId) {
       earnedFromUserMap.set(
         fromUserId,

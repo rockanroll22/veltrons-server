@@ -395,7 +395,7 @@ export async function runDailyMidnightSettlement(
         mainWalletBalances,
         poolBalances,
         config,
-        metadata: { dateKey, orderId: order.id, orderNumber: order.orderNumber },
+        metadata: { dateKey, fromUserId: order.userId, orderId: order.id, orderNumber: order.orderNumber },
       });
       if (paid > 0) {
         availableGlobalPool = round2(availableGlobalPool - paid);
