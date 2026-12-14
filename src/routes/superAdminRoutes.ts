@@ -762,6 +762,115 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     }
   });
 
+  // Developer ONLY: Create initial Root User when Member Directory has 0 members
+  router.post('/developer/create-root-user', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    if (req.userType !== 'DEVELOPER') {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Only Developer can create the Root User.',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    if (!isDatabaseConfigured()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DB_REQUIRED', message: 'Database connection required.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const rawAddr = String((req.body as { walletAddress?: unknown })?.walletAddress ?? '').trim().toLowerCase();
+    if (rawAddr && !/^0x[a-f0-9]{40}$/.test(rawAddr)) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'INVALID_WALLET',
+          message: 'Invalid EVM wallet address format (must be 0x + 40 hex chars).',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    try {
+      const existingMember = await prisma.user.findFirst({
+        where: {
+          userRoles: { none: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } } },
+        },
+        select: { id: true, memberCode: true },
+      });
+      if (existingMember) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'ROOT_ALREADY_EXISTS',
+            message: `A root/member user (${existingMember.memberCode}) already exists.`,
+          },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+
+      const walletAddress =
+        rawAddr || `0xba3cde512b5a236828cbb98204999db98a90f32b`;
+      const memberCode = 'VELT-ROOT01';
+
+      const created = await prisma.user.create({
+        data: {
+          memberCode,
+          referralCode: walletAddress,
+          email: `${walletAddress}@wallet.veltrons.io`,
+          passwordHash: 'WALLET_ONLY_AUTH',
+          status: 'ACTIVE',
+          walletAddresses: {
+            create: {
+              walletAddress,
+              chainId: 56,
+              walletProvider: 'TOKENPOCKET',
+              verificationStatus: 'VERIFIED',
+              isPrimary: true,
+              verifiedAt: new Date(),
+            },
+          },
+          wallets: {
+            createMany: {
+              data: [
+                { walletType: 'MAIN', currency: 'USDT', isSimulated: false },
+                { walletType: 'SALARY_QUALIFICATION', currency: 'USDT', isSimulated: false },
+              ],
+            },
+          },
+        },
+      });
+
+      res.json({
+        success: true,
+        data: {
+          userId: created.id,
+          memberCode: created.memberCode,
+          walletAddress,
+          referralLink: `/app?ref=${walletAddress}`,
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'CREATE_ROOT_FAILED',
+          message: err instanceof Error ? err.message : 'Failed to create root user',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
   // Developer ONLY: Toggle Test Mode (simulation deposits/withdrawals, real commissions)
   router.post('/developer/test-mode', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     if (req.userType !== 'DEVELOPER') {

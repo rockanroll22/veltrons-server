@@ -226,11 +226,18 @@ export async function processSimulatedTopup(params: {
     // Enforce mandatory sponsor/referral for activation (except the root/first user)
     const existingRef = await tx.referral.findUnique({ where: { userId: params.userId } });
     if (!existingRef) {
-      const [totalUsers, earliestUser] = await Promise.all([
-        tx.user.count(),
-        tx.user.findFirst({ orderBy: { createdAt: 'asc' }, select: { id: true } }),
+      const nonStaffWhere = {
+        userRoles: { none: { role: { name: { in: ['ADMIN' as const, 'SUPER_ADMIN' as const] } } } },
+      };
+      const [totalMembers, earliestMember] = await Promise.all([
+        tx.user.count({ where: nonStaffWhere }),
+        tx.user.findFirst({
+          where: nonStaffWhere,
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        }),
       ]);
-      const isRootUser = totalUsers <= 1 || earliestUser?.id === params.userId;
+      const isRootUser = totalMembers <= 1 || earliestMember?.id === params.userId;
       const rawSponsor = params.sponsorCode?.trim();
 
       if (!rawSponsor) {
