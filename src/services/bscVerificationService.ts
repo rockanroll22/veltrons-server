@@ -1,4 +1,4 @@
-import { JsonRpcProvider, Interface } from 'ethers';
+import { JsonRpcProvider, Interface, formatUnits } from 'ethers';
 
 const ERC20_TRANSFER_ABI = [
   'event Transfer(address indexed from, address indexed to, uint256 value)',
@@ -62,10 +62,15 @@ export async function verifyBscUsdtTransaction(params: {
       if (log.address.toLowerCase() !== targetToken) return false;
       try {
         const parsed = iface.parseLog({ topics: [...log.topics], data: log.data });
-        return (
-          parsed?.name === 'Transfer' &&
-          String(parsed.args.to).toLowerCase() === targetRecipient
-        );
+        if (parsed?.name !== 'Transfer') return false;
+        if (String(parsed.args.to).toLowerCase() !== targetRecipient) return false;
+        if (params.minAmountUsdt && params.minAmountUsdt > 0) {
+          const transferredUsdt = Number.parseFloat(formatUnits(parsed.args.value as bigint, 18));
+          if (!Number.isFinite(transferredUsdt) || transferredUsdt + 0.01 < params.minAmountUsdt) {
+            return false;
+          }
+        }
+        return true;
       } catch {
         return false;
       }
@@ -79,17 +84,17 @@ export async function verifyBscUsdtTransaction(params: {
         blockNumber: receipt.blockNumber,
         confirmations,
         status: 'REVIEW_REQUIRED',
-        reason: 'No matching BEP-20 USDT Transfer to treasury found in receipt',
+        reason: 'No matching BEP-20 USDT Transfer with required amount to treasury found in receipt',
       };
     }
   }
 
   return {
-    verified: confirmations >= 3,
+    verified: confirmations >= 1,
     chainId: 56,
     txHash: params.txHash,
     blockNumber: receipt.blockNumber,
     confirmations,
-    status: confirmations >= 3 ? 'CONFIRMED' : 'PENDING',
+    status: confirmations >= 1 ? 'CONFIRMED' : 'PENDING',
   };
 }

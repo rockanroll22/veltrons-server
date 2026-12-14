@@ -762,6 +762,181 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
     }
   });
 
+  // Developer ONLY: Toggle Test Mode (simulation deposits/withdrawals, real commissions)
+  router.post('/developer/test-mode', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    if (req.userType !== 'DEVELOPER') {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Only Developer can toggle Test Mode.',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const enabled = Boolean((req.body as { enabled?: unknown })?.enabled);
+    try {
+      const current = await getActiveRuleVersion();
+      const updated = await updateRuleConfig({
+        config: {
+          ...current.config,
+          simulationOnly: enabled,
+        },
+        updatedBy: req.actorEmail ?? req.userType ?? 'DEVELOPER',
+        note: enabled
+          ? 'Developer enabled Test Mode (Simulated deposits/withdrawals)'
+          : 'Developer enabled Live Mode (Real on-chain BSC USDT)',
+      });
+      onRulesUpdated?.(updated.version);
+      res.json({
+        success: true,
+        data: {
+          simulationOnly: updated.config.simulationOnly,
+          version: updated.version,
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'TEST_MODE_UPDATE_FAILED',
+          message: err instanceof Error ? err.message : 'Failed to toggle Test Mode',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
+  // Developer ONLY: Clear all member/demo/simulation data for a clean launch
+  router.post('/developer/clear-demo-data', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
+    if (req.userType !== 'DEVELOPER') {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Only Developer can clear demo data.',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    if (!isDatabaseConfigured()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'DB_REQUIRED', message: 'Database connection required.' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+
+    try {
+      const summary = await prisma.$transaction(
+        async (tx) => {
+          const staffUsers = await tx.user.findMany({
+            where: {
+              userRoles: {
+                some: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } },
+              },
+            },
+            select: { id: true },
+          });
+          const staffIds = staffUsers.map((u) => u.id);
+
+          const [
+            incomes,
+            entries,
+            transactions,
+            withdrawals,
+            orders,
+          ] = await Promise.all([
+            tx.incomeRecord.deleteMany({}),
+            tx.ledgerEntry.deleteMany({}),
+            tx.ledgerTransaction.deleteMany({}),
+            tx.withdrawalRequest.deleteMany({}),
+            tx.packageOrder.deleteMany({}),
+          ]);
+
+          await tx.blockchainTransaction.deleteMany({});
+          await tx.salaryCycle.deleteMany({});
+          await tx.salaryQualification.deleteMany({});
+          await tx.vipMembership.deleteMany({});
+          await tx.diamondMembership.deleteMany({});
+          await tx.notification.deleteMany({});
+          await tx.memberClosure.deleteMany({});
+          await tx.referral.deleteMany({});
+          await tx.walletChallenge.deleteMany({});
+
+          // Reset system pool wallets to 0, delete member wallets
+          await tx.wallet.updateMany({
+            where: { userId: null },
+            data: { balance: 0, totalCredited: 0, totalDebited: 0 },
+          });
+          await tx.wallet.deleteMany({
+            where: staffIds.length > 0 ? { userId: { notIn: staffIds } } : { userId: { not: null } },
+          });
+
+          const whereNonStaff = staffIds.length > 0 ? { userId: { notIn: staffIds } } : {};
+          await tx.walletAddress.deleteMany({ where: whereNonStaff });
+          await tx.userSession.deleteMany({ where: whereNonStaff });
+          await tx.userProfile.deleteMany({ where: whereNonStaff });
+          await tx.userRole.deleteMany({ where: whereNonStaff });
+          await tx.auditLog.updateMany({
+            where: staffIds.length > 0 ? { actorId: { notIn: staffIds } } : {},
+            data: { actorId: null },
+          });
+          const deletedUsers = await tx.user.deleteMany({
+            where: staffIds.length > 0 ? { id: { notIn: staffIds } } : {},
+          });
+
+          await tx.auditLog.create({
+            data: {
+              actorId: null,
+              action: 'CLEAR_DEMO_DATA',
+              entityType: 'SYSTEM',
+              entityId: 'GLOBAL',
+              details: {
+                actorEmail: req.actorEmail ?? 'DEVELOPER',
+                deletedUsers: deletedUsers.count,
+                deletedOrders: orders.count,
+                deletedIncomes: incomes.count,
+                deletedWithdrawals: withdrawals.count,
+                deletedLedgerTransactions: transactions.count,
+                deletedLedgerEntries: entries.count,
+              },
+            },
+          });
+
+          return {
+            deletedUsers: deletedUsers.count,
+            deletedOrders: orders.count,
+            deletedIncomes: incomes.count,
+            deletedWithdrawals: withdrawals.count,
+          };
+        },
+        { maxWait: 10000, timeout: 30000 }
+      );
+
+      res.json({
+        success: true,
+        data: summary,
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'CLEAR_DEMO_FAILED',
+          message: err instanceof Error ? err.message : 'Failed to clear demo data',
+        },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
+
   router.post('/demo/seed-20-days', async (req: AuthenticatedRequest, res: Response<ApiResponse>) => {
     try {
       const startDay = Number(req.body?.startDay) || 1;
@@ -939,10 +1114,12 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
         const treasury = await getTreasuryConfig();
 
         if (action === 'APPROVE') {
+          const activeRule = await getActiveRuleVersion();
           const payout = await executeHotWalletPayout({
             destinationWallet: wd.destinationWallet,
             amountUsdt: Number(wd.amountUsdt),
             usdtContractAddress: treasury.usdtContractAddress,
+            simulationOnly: activeRule.config.simulationOnly,
           });
           const updated = await prisma.withdrawalRequest.update({
             where: { id: wd.id },

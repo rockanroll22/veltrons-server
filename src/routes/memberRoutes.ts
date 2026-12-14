@@ -343,11 +343,72 @@ memberRouter.post('/topup', async (req: AuthenticatedRequest, res: Response<ApiR
   }
 
   try {
-    if (parsed.data.verifyOnChain && parsed.data.txHash) {
+    const [activeRule, treasury] = await Promise.all([
+      getActiveRuleVersion(),
+      getTreasuryConfig(),
+    ]);
+    const isTestMode = activeRule.config.simulationOnly;
+    const txHash = parsed.data.txHash?.trim();
+
+    if (!isTestMode) {
+      if (!txHash || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'ONCHAIN_TX_REQUIRED',
+            message: 'Live Mode requires a confirmed BEP-20 USDT transaction hash.',
+          },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+
+      if (isDatabaseConfigured()) {
+        const existingTx = await prisma.blockchainTransaction.findFirst({
+          where: { txHash },
+          select: { id: true },
+        });
+        if (existingTx) {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'DUPLICATE_TX_HASH',
+              message: 'This blockchain transaction hash has already been used.',
+            },
+            meta: { timestamp: new Date().toISOString() },
+          });
+          return;
+        }
+      }
+
+      const expectedRecipient =
+        treasury.depositMode === 'MULTI_WALLET_SPLIT' && treasury.routerContractAddress
+          ? treasury.routerContractAddress
+          : treasury.directCompanyWallet;
+
       const bscCheck = await verifyBscUsdtTransaction({
-        txHash: parsed.data.txHash,
-        expectedRecipient: process.env.BODH_TREASURY_ADDRESS || undefined,
-        expectedTokenContract: process.env.USDT_BEP20_CONTRACT_ADDRESS || undefined,
+        txHash,
+        expectedRecipient,
+        expectedTokenContract: treasury.usdtContractAddress,
+        minAmountUsdt: parsed.data.amountUsdt,
+      });
+      if (!bscCheck.verified) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'ONCHAIN_VERIFICATION_FAILED',
+            message: bscCheck.reason ?? `Transaction status: ${bscCheck.status}`,
+          },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+    } else if (parsed.data.verifyOnChain && txHash) {
+      const bscCheck = await verifyBscUsdtTransaction({
+        txHash,
+        expectedRecipient: process.env.BODH_TREASURY_ADDRESS || treasury.directCompanyWallet,
+        expectedTokenContract: process.env.USDT_BEP20_CONTRACT_ADDRESS || treasury.usdtContractAddress,
+        minAmountUsdt: parsed.data.amountUsdt,
       });
       if (!bscCheck.verified) {
         res.status(400).json({
@@ -365,7 +426,7 @@ memberRouter.post('/topup', async (req: AuthenticatedRequest, res: Response<ApiR
     const result = await processSimulatedTopup({
       userId: req.actorId!,
       amountUsdt: parsed.data.amountUsdt,
-      txHash: parsed.data.txHash,
+      txHash,
       sponsorCode: parsed.data.sponsorCode,
     });
 
@@ -387,10 +448,14 @@ memberRouter.post('/topup', async (req: AuthenticatedRequest, res: Response<ApiR
 });
 
 memberRouter.get('/deposit-config', async (_req: AuthenticatedRequest, res: Response<ApiResponse>) => {
-  const treasury = await getTreasuryConfig();
+  const [treasury, activeRule] = await Promise.all([
+    getTreasuryConfig(),
+    getActiveRuleVersion(),
+  ]);
   res.json({
     success: true,
     data: {
+      simulationOnly: activeRule.config.simulationOnly,
       depositMode: treasury.depositMode,
       directCompanyWallet: treasury.directCompanyWallet,
       routerContractAddress: treasury.routerContractAddress,
@@ -650,6 +715,7 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
           destinationWallet: created.destinationWallet,
           amountUsdt: Number(created.amountUsdt),
           usdtContractAddress: treasury.usdtContractAddress,
+          simulationOnly: config.simulationOnly,
         });
         const updated = await prisma.withdrawalRequest.update({
           where: { id: created.id },

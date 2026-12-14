@@ -48,7 +48,7 @@ export const SUPPORTED_NETWORKS = {
 } as const;
 
 export const INITIAL_BODH_RULE_CONFIG = {
-  simulationOnly: true,
+  simulationOnly: false,
   mlmStructure: 'MULTI_LEG_UNILEVEL',
   registrationMinUsdt: 10,
   minTopupUsdt: 5,

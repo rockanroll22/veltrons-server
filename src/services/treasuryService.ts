@@ -267,11 +267,12 @@ export async function executeHotWalletPayout(params: {
   destinationWallet: string;
   amountUsdt: number;
   usdtContractAddress: string;
+  simulationOnly?: boolean;
 }): Promise<{ broadcasted: boolean; txHash: string; status: 'CONFIRMED' | 'BROADCASTED' }> {
   const pk = (process.env.HOT_WALLET_PRIVATE_KEY ?? '').trim();
   const liveEnabled = process.env.ENABLE_LIVE_WITHDRAWALS === 'true';
 
-  if (!liveEnabled || !pk) {
+  if (params.simulationOnly || !liveEnabled || !pk) {
     return {
       broadcasted: false,
       txHash: `0xsim_${crypto.randomBytes(16).toString('hex')}`,

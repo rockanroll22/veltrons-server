@@ -150,7 +150,7 @@ export const bodhDynamicRuleConfigSchema = z
 export type BodhDynamicRuleConfig = z.infer<typeof bodhDynamicRuleConfigSchema>;
 
 export const DEFAULT_BODH_RULE_CONFIG: BodhDynamicRuleConfig = {
-  simulationOnly: true,
+  simulationOnly: false,
   general: {
     registrationMinUsdt: 10,
     minTopupUsdt: 5,
