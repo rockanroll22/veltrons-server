@@ -118,6 +118,7 @@ export async function distributeInstantTeamIncome(
     const activeMembers = await tx.user.findMany({
       where: {
         status: 'ACTIVE',
+        packageOrders: { some: { status: 'CONFIRMED' } },
         userRoles: {
           none: {
             role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } },
@@ -192,6 +193,125 @@ export async function distributeInstantTeamIncome(
   }
 
   return { levelCommissionsPosted, globalSeatsCredited, globalTeamPaid };
+}
+
+async function claimReservedDownlineGlobalIncome(
+  tx: Prisma.TransactionClient,
+  params: {
+    userId: string;
+    globalPoolWalletId: string;
+    ruleVersionId?: string;
+    config: BodhDynamicRuleConfig;
+  }
+) {
+  const { config } = params;
+  const activeMembers = await tx.user.findMany({
+    where: {
+      status: 'ACTIVE',
+      packageOrders: { some: { status: 'CONFIRMED' } },
+      userRoles: {
+        none: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true },
+  });
+
+  const userIdx = activeMembers.findIndex((m) => m.id === params.userId);
+  if (userIdx <= 0) return { claimedSeats: 0, claimedUsdt: 0 };
+
+  // Any active user within 15 seats above this user reserved 15 downline seats on their deposits
+  const uplineIds: string[] = [];
+  for (let up = 1; up <= config.globalTeam.uplineLevels; up++) {
+    const target = activeMembers[userIdx - up];
+    if (target && target.id !== params.userId) uplineIds.push(target.id);
+  }
+  if (uplineIds.length === 0) return { claimedSeats: 0, claimedUsdt: 0 };
+
+  const [uplineOrders, globalPoolWallet, myWallets] = await Promise.all([
+    tx.packageOrder.findMany({
+      where: { userId: { in: uplineIds }, status: 'CONFIRMED' },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, userId: true, orderNumber: true, amountUsdt: true },
+    }),
+    tx.wallet.findUniqueOrThrow({ where: { id: params.globalPoolWalletId } }),
+    ensureUserWallets(tx, params.userId),
+  ]);
+
+  if (uplineOrders.length === 0) return { claimedSeats: 0, claimedUsdt: 0 };
+
+  const candidateKeys = uplineOrders.map((o) => `GLOBAL-TEAM-${o.id}-${params.userId}`);
+  const alreadyClaimed = await tx.ledgerTransaction.findMany({
+    where: { idempotencyKey: { in: candidateKeys } },
+    select: { idempotencyKey: true },
+  });
+  const claimedSet = new Set(alreadyClaimed.map((t) => t.idempotencyKey));
+
+  let availableGlobalPool = Number(globalPoolWallet.balance);
+  let claimedSeats = 0;
+  let claimedUsdt = 0;
+  const sysPct = config.topupSplit.systemDistributionPct / 100;
+  const seatPct = config.globalTeam.ratePerLevelPct / 100;
+
+  for (const order of uplineOrders) {
+    const idempotencyKey = `GLOBAL-TEAM-${order.id}-${params.userId}`;
+    if (claimedSet.has(idempotencyKey)) continue;
+
+    const perSeat = Math.round(Number(order.amountUsdt) * sysPct * seatPct * 100) / 100;
+    if (perSeat <= 0 || availableGlobalPool < perSeat) continue;
+
+    const capped = applyDailyCapAndExcess(
+      perSeat,
+      config.general.normalDailyMainWalletCapUsdt,
+      config
+    );
+    if (capped.mainWalletCredit <= 0) continue;
+
+    await postLedgerTransaction(tx, {
+      eventType: 'GLOBAL_TEAM_INCOME',
+      description: `Global Team (15 Down reserved) instant payout · Order ${order.orderNumber}`,
+      idempotencyKey,
+      ruleVersionId: params.ruleVersionId,
+      isSimulated: config.simulationOnly,
+      postings: [
+        {
+          walletId: params.globalPoolWalletId,
+          direction: 'DEBIT',
+          amount: capped.mainWalletCredit,
+        },
+        {
+          walletId: myWallets.get('MAIN')!,
+          direction: 'CREDIT',
+          amount: capped.mainWalletCredit,
+        },
+      ],
+    });
+
+    if (params.ruleVersionId) {
+      await tx.incomeRecord.create({
+        data: {
+          userId: params.userId,
+          ruleVersionId: params.ruleVersionId,
+          incomeType: 'GLOBAL_TEAM',
+          grossAmount: perSeat,
+          netMainAmount: capped.mainWalletCredit,
+          isSimulated: config.simulationOnly,
+          metadata: {
+            fromUserId: order.userId,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    }
+
+    availableGlobalPool =
+      Math.round((availableGlobalPool - capped.mainWalletCredit) * 100) / 100;
+    claimedUsdt = Math.round((claimedUsdt + capped.mainWalletCredit) * 100) / 100;
+    claimedSeats += 1;
+  }
+
+  return { claimedSeats, claimedUsdt };
 }
 
 export async function processSimulatedTopup(params: {
@@ -410,6 +530,14 @@ export async function processSimulatedTopup(params: {
         metadata: { orderId: createdOrder.id, orderNumber },
       });
 
+    // 4b. Claim any reserved 15-Down Global Team seats from active uplines' earlier deposits
+    const { claimedSeats, claimedUsdt } = await claimReservedDownlineGlobalIncome(tx, {
+      userId: params.userId,
+      globalPoolWalletId: systemWallets.get('GLOBAL_TEAM_POOL')!,
+      ruleVersionId: ruleRow?.id,
+      config,
+    });
+
     // Mark order settled for Global Team so 12:00 AM cron does not double-pay
     await tx.ledgerTransaction.upsert({
       where: { idempotencyKey: `GLOBAL-ORDER-SETTLED-${createdOrder.id}` },
@@ -431,8 +559,8 @@ export async function processSimulatedTopup(params: {
       ruleVersion: activeRule.version,
       split,
       levelCommissionsPosted,
-      globalSeatsCredited,
-      globalTeamPaid,
+      globalSeatsCredited: globalSeatsCredited + claimedSeats,
+      globalTeamPaid: Math.round((globalTeamPaid + claimedUsdt) * 100) / 100,
       isSimulated: config.simulationOnly,
     };
   }, { maxWait: 10000, timeout: 30000 });

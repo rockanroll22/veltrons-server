@@ -240,6 +240,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
     prisma.user.findMany({
       where: {
         status: 'ACTIVE',
+        packageOrders: { some: { status: 'CONFIRMED' } },
         userRoles: { none: { role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } } } },
       },
       orderBy: { createdAt: 'asc' },
