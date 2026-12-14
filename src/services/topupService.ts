@@ -115,7 +115,7 @@ export async function processSimulatedTopup(params: {
       });
     }
 
-    await tx.packageOrder.create({
+    const createdOrder = await tx.packageOrder.create({
       data: {
         orderNumber,
         userId: params.userId,
@@ -278,12 +278,117 @@ export async function processSimulatedTopup(params: {
       levelCommissionsPosted += 1;
     }
 
+    // 4. Instant Global Team (15 Up + 15 Down) Payout directly to MAIN (Withdrawal) Wallets
+    let globalTeamPaid = 0;
+    let globalSeatsCredited = 0;
+    const perSeat =
+      Math.round(((split.systemPool * config.globalTeam.ratePerLevelPct) / 100) * 100) / 100;
+    const globalPoolWalletId = systemWallets.get('GLOBAL_TEAM_POOL')!;
+    const globalPoolWallet = await tx.wallet.findUniqueOrThrow({
+      where: { id: globalPoolWalletId },
+    });
+    let availableGlobalPool = Number(globalPoolWallet.balance);
+
+    if (perSeat > 0 && availableGlobalPool >= perSeat) {
+      const activeMembers = await tx.user.findMany({
+        where: {
+          status: 'ACTIVE',
+          userRoles: {
+            none: {
+              role: { name: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      const userIdx = activeMembers.findIndex((m) => m.id === params.userId);
+      if (userIdx !== -1) {
+        const seatTargets: string[] = [];
+        for (let up = 1; up <= config.globalTeam.uplineLevels; up++) {
+          const target = activeMembers[userIdx - up];
+          if (target) seatTargets.push(target.id);
+        }
+        for (let down = 1; down <= config.globalTeam.downlineLevels; down++) {
+          const target = activeMembers[userIdx + down];
+          if (target) seatTargets.push(target.id);
+        }
+
+        for (const seatUserId of seatTargets) {
+          if (availableGlobalPool < perSeat) break;
+          const capped = applyDailyCapAndExcess(
+            perSeat,
+            config.general.normalDailyMainWalletCapUsdt,
+            config
+          );
+          if (capped.mainWalletCredit <= 0) continue;
+
+          const seatWallets = await ensureUserWallets(tx, seatUserId);
+          await postLedgerTransaction(tx, {
+            eventType: 'GLOBAL_TEAM_INCOME',
+            description: `Global Team (15+15) instant payout from order ${orderNumber}`,
+            idempotencyKey: `GLOBAL-TEAM-${createdOrder.id}-${seatUserId}`,
+            ruleVersionId: ruleRow?.id,
+            isSimulated: config.simulationOnly,
+            postings: [
+              {
+                walletId: globalPoolWalletId,
+                direction: 'DEBIT',
+                amount: capped.mainWalletCredit,
+              },
+              {
+                walletId: seatWallets.get('MAIN')!,
+                direction: 'CREDIT',
+                amount: capped.mainWalletCredit,
+              },
+            ],
+          });
+
+          if (ruleRow) {
+            await tx.incomeRecord.create({
+              data: {
+                userId: seatUserId,
+                ruleVersionId: ruleRow.id,
+                incomeType: 'GLOBAL_TEAM',
+                grossAmount: perSeat,
+                netMainAmount: capped.mainWalletCredit,
+                isSimulated: config.simulationOnly,
+                metadata: { fromUserId: params.userId, orderId: createdOrder.id, orderNumber },
+              },
+            });
+          }
+
+          availableGlobalPool =
+            Math.round((availableGlobalPool - capped.mainWalletCredit) * 100) / 100;
+          globalTeamPaid = Math.round((globalTeamPaid + capped.mainWalletCredit) * 100) / 100;
+          globalSeatsCredited += 1;
+        }
+      }
+    }
+
+    // Mark order settled for Global Team so 12:00 AM cron does not double-pay
+    await tx.ledgerTransaction.upsert({
+      where: { idempotencyKey: `GLOBAL-ORDER-SETTLED-${createdOrder.id}` },
+      update: {},
+      create: {
+        reference: `GLB-${orderNumber}`,
+        idempotencyKey: `GLOBAL-ORDER-SETTLED-${createdOrder.id}`,
+        eventType: 'GLOBAL_TEAM_SETTLEMENT_MARKER',
+        description: `Instant Global Team settlement completed for order ${orderNumber} ($${globalTeamPaid})`,
+        ruleVersionId: ruleRow?.id,
+        isSimulated: config.simulationOnly,
+        metadata: { orderId: createdOrder.id, paidUsdt: globalTeamPaid },
+      },
+    });
+
     return {
       orderNumber,
       amountUsdt: params.amountUsdt,
       ruleVersion: activeRule.version,
       split,
       levelCommissionsPosted,
+      globalSeatsCredited,
+      globalTeamPaid,
       isSimulated: config.simulationOnly,
     };
   }, { maxWait: 10000, timeout: 30000 });

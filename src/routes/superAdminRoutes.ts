@@ -191,7 +191,7 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       return;
     }
 
-    const [dbUsers, treasury] = await Promise.all([
+    const [dbUsers, treasury, poolWallets] = await Promise.all([
       prisma.user.findMany({
         take: 100,
         orderBy: { createdAt: 'desc' },
@@ -203,6 +203,10 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
         },
       }),
       getTreasuryConfig(),
+      prisma.wallet.findMany({
+        where: { userId: null },
+        select: { walletType: true, balance: true, totalCredited: true, totalDebited: true },
+      }),
     ]);
 
     res.json({
@@ -229,6 +233,12 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
           };
         }),
         userTypes: ['USER', 'ACTIVE_PACKAGE_USER', 'ADMIN', 'SUPER_ADMIN', 'DEVELOPER'],
+        systemPools: poolWallets.map((p) => ({
+          walletType: p.walletType,
+          balanceUsdt: Number(p.balance),
+          totalCollectedUsdt: Number(p.totalCredited),
+          totalPaidUsdt: Number(p.totalDebited),
+        })),
       },
       meta: { timestamp: new Date().toISOString() },
     });
