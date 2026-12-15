@@ -204,7 +204,7 @@ export const DEFAULT_BODH_RULE_CONFIG: BodhDynamicRuleConfig = {
     },
   },
   salaryCycle: {
-    cycleDays: 120,
+    cycleDays: 180,
     continuationMultiplier: 1.5,
     slabs: [
       { qualificationUsdt: 10, dailySalaryUsdt: 0.5 },

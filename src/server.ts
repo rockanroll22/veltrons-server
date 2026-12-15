@@ -3,7 +3,7 @@ import { Server } from 'socket.io';
 import { createApp } from './app';
 import { env } from './config/env';
 import { runDailyMidnightSettlement } from './services/dailySettlementService';
-import { syncAllReservedGlobalSeats } from './services/topupService';
+import { syncAllReservedGlobalSeats, syncSalaryCycleDurations } from './services/topupService';
 import { mergeDuplicateWallets } from './services/ledgerService';
 
 function startMidnightSettlementScheduler() {
@@ -61,6 +61,12 @@ server.listen(env.API_PORT, () => {
     .then((res) => {
       if (res.totalClaimedSeats > 0) {
         console.log('[Startup] Auto-claimed reserved Global Team seats:', res);
+      }
+      return syncSalaryCycleDurations();
+    })
+    .then((sc) => {
+      if (sc.updatedCount > 0) {
+        console.log('[Startup] Updated SalaryCycle durations (180/360 days):', sc);
       }
     })
     .catch((err) => {

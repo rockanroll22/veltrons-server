@@ -52,7 +52,7 @@ const CATALOG_PACKAGES = [
     features: [
       '$200.00 → Salary Qualification Wallet (40%)',
       '$300.00 → System & Distribution Pool (60%)',
-      '120-Day Salary Cycle Tracking',
+      '180 / 360-Day Salary Cycle Tracking',
       'Priority Multi-Leg Analytics',
     ],
     isActive: true,

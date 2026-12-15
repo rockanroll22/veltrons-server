@@ -363,6 +363,53 @@ export async function syncAllReservedGlobalSeats() {
   );
 }
 
+/**
+ * Updates any active IN_PROGRESS SalaryCycle from legacy 120-day duration
+ * to 180 days ($10–$500) or 360 days ($1,000+), counting from original startsAt.
+ */
+export async function syncSalaryCycleDurations() {
+  if (!isDatabaseConfigured()) return { updatedCount: 0 };
+  const activeRule = await getActiveRuleVersion();
+  const slabs = activeRule.config.salaryCycle.slabs;
+  const activeCycles = await prisma.salaryCycle.findMany({
+    where: { status: 'IN_PROGRESS' },
+  });
+  if (activeCycles.length === 0) return { updatedCount: 0 };
+
+  const userIds = activeCycles.map((c) => c.userId);
+  const salaryWallets = await prisma.wallet.findMany({
+    where: { userId: { in: userIds }, walletType: 'SALARY_QUALIFICATION' },
+    select: { userId: true, balance: true },
+  });
+  const salMap = new Map<string, number>();
+  for (const w of salaryWallets) {
+    if (w.userId) salMap.set(w.userId, (salMap.get(w.userId) ?? 0) + Number(w.balance));
+  }
+
+  let updatedCount = 0;
+  for (const cycle of activeCycles) {
+    const salBal = salMap.get(cycle.userId) ?? 0;
+    const qualifiedSlab = [...slabs].reverse().find((s) => salBal >= s.qualificationUsdt);
+    const targetDays = qualifiedSlab && qualifiedSlab.qualificationUsdt >= 1000 ? 360 : 180;
+    const nextDaily = qualifiedSlab ? qualifiedSlab.dailySalaryUsdt : Number(cycle.dailySalary);
+
+    if (cycle.durationDays < targetDays || Number(cycle.dailySalary) !== nextDaily) {
+      const nextDays = Math.max(cycle.durationDays, targetDays);
+      const nextEndsAt = new Date(cycle.startsAt.getTime() + nextDays * 24 * 60 * 60 * 1000);
+      await prisma.salaryCycle.update({
+        where: { id: cycle.id },
+        data: {
+          durationDays: nextDays,
+          dailySalary: nextDaily,
+          endsAt: nextEndsAt,
+        },
+      });
+      updatedCount += 1;
+    }
+  }
+  return { updatedCount };
+}
+
 export async function processSimulatedTopup(params: {
   userId: string;
   amountUsdt: number;
@@ -651,23 +698,43 @@ export async function processSimulatedTopup(params: {
         },
       });
 
+      const targetDays = qualifiedSlab.qualificationUsdt >= 1000 ? 360 : 180;
       const activeCycle = await tx.salaryCycle.findFirst({
         where: { userId: params.userId, status: 'IN_PROGRESS' },
       });
       if (!activeCycle) {
         const startsAt = new Date();
         const endsAt = new Date(
-          startsAt.getTime() + config.salaryCycle.cycleDays * 24 * 60 * 60 * 1000
+          startsAt.getTime() + targetDays * 24 * 60 * 60 * 1000
         );
+        const existingCyclesCount = await tx.salaryCycle.count({
+          where: { userId: params.userId },
+        });
         await tx.salaryCycle.create({
           data: {
             userId: params.userId,
-            cycleNumber: 1,
+            cycleNumber: existingCyclesCount + 1,
             dailySalary: qualifiedSlab.dailySalaryUsdt,
-            durationDays: config.salaryCycle.cycleDays,
+            durationDays: targetDays,
             startsAt,
             endsAt,
             status: 'IN_PROGRESS',
+          },
+        });
+      } else if (
+        activeCycle.durationDays !== targetDays ||
+        Number(activeCycle.dailySalary) !== qualifiedSlab.dailySalaryUsdt
+      ) {
+        const nextDays = Math.max(activeCycle.durationDays, targetDays);
+        const endsAt = new Date(
+          activeCycle.startsAt.getTime() + nextDays * 24 * 60 * 60 * 1000
+        );
+        await tx.salaryCycle.update({
+          where: { id: activeCycle.id },
+          data: {
+            dailySalary: qualifiedSlab.dailySalaryUsdt,
+            durationDays: nextDays,
+            endsAt,
           },
         });
       }
