@@ -136,6 +136,8 @@ model User {
   diamondMemberships  DiamondMembership[]
   notifications       Notification[]
   auditLogs           AuditLog[]           @relation("AuditActor")
+  matchingLegBalances MatchingLegBalance[] @relation("MatchingOwner")
+  matchingLegRoots    MatchingLegBalance[] @relation("MatchingLegRoot")
 
   @@index([status])
   @@index([createdAt])
@@ -593,4 +595,20 @@ model SystemSetting {
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("system_settings")
+}
+
+model MatchingLegBalance {
+  id                 String   @id @default(uuid()) @db.Uuid
+  userId             String   @map("user_id") @db.Uuid
+  legUserId          String   @map("leg_user_id") @db.Uuid
+  carryForwardUsdt   Decimal  @default(0) @map("carry_forward_usdt") @db.Decimal(18, 2)
+  lastSettledDateKey String?  @map("last_settled_date_key") @db.VarChar(20)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user    User @relation("MatchingOwner", fields: [userId], references: [id], onDelete: Cascade)
+  legUser User @relation("MatchingLegRoot", fields: [legUserId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, legUserId])
+  @@index([userId])
+  @@map("matching_leg_balances")
 }

@@ -11,6 +11,7 @@ import {
   ensureUserWallets,
 } from './ledgerService';
 import { getActiveRuleVersion } from './ruleConfigService';
+import { settleSequentialMatchingPool } from './matchingEngineService';
 
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -498,46 +499,44 @@ export async function runDailyMidnightSettlement(
   }
 
   // ------------------------------------------------------------------
-  // 3. MATCHING POOL DAILY DISTRIBUTION (2+ direct legs)
+  // 3. MATCHING POOL DAILY DISTRIBUTION (Sequential Carry-Forward)
   // ------------------------------------------------------------------
-  let matchingMembersPaid = 0;
-  let matchingPaidUsdt = 0;
   const matchingPoolWalletId = systemWallets.get('MATCHING_POOL')!;
   const matchingPoolWallet = await prisma.wallet.findUniqueOrThrow({
     where: { id: matchingPoolWalletId },
   });
   const matchingPoolBal = Number(matchingPoolWallet.balance);
-  const matchingQualifiers = activeMembers.filter(
-    (m) => (childrenMap.get(m.id)?.length ?? 0) >= 2
-  );
-
-  if (matchingPoolBal >= 1 && matchingQualifiers.length > 0) {
-    const distributable = round2(matchingPoolBal * 0.5);
-    const perQualifier = round2(distributable / matchingQualifiers.length);
-    if (perQualifier >= 0.01) {
-      for (const q of matchingQualifiers) {
-        const paid = await creditDailyIncome({
-          userId: q.id,
-          grossAmount: perQualifier,
+  const { matchingMembersPaid, matchingPaidUsdt } =
+    await settleSequentialMatchingPool({
+      dateKey,
+      now,
+      activeMembers,
+      childrenMap,
+      matchingPoolWalletId,
+      matchingPoolBal,
+      creditUserMatchingIncome: async ({
+        userId,
+        grossAmount,
+        description,
+        idempotencyKey,
+        metadata,
+      }) =>
+        creditDailyIncome({
+          userId,
+          grossAmount,
           incomeType: 'MATCHING_POOL',
           eventType: 'MATCHING_POOL_PAYOUT',
-          description: `Daily Matching Pool share (${dateKey})`,
-          idempotencyKey: `MATCHING-${dateKey}-${q.id}`,
+          description,
+          idempotencyKey,
           ruleVersionId,
           sourcePoolWalletId: matchingPoolWalletId,
-          mainWalletId: mainWalletMap.get(q.id),
+          mainWalletId: mainWalletMap.get(userId),
           mainWalletBalances,
           poolBalances,
           config,
-          metadata: { dateKey, directLegs: childrenMap.get(q.id)?.length ?? 0 },
-        });
-        if (paid > 0) {
-          matchingMembersPaid += 1;
-          matchingPaidUsdt = round2(matchingPaidUsdt + paid);
-        }
-      }
-    }
-  }
+          metadata,
+        }),
+    });
 
   // ------------------------------------------------------------------
   // 4. VIP CLUB DAILY DISTRIBUTION (VIP-1 .. VIP-5)
