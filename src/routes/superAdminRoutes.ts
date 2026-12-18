@@ -208,7 +208,6 @@ export function createSuperAdminRouter(onRulesUpdated?: (version: number) => voi
       wdPendingAgg,
     ] = await Promise.all([
       prisma.user.findMany({
-        take: 100,
         orderBy: { createdAt: 'desc' },
         include: {
           walletAddresses: { take: 1 },
