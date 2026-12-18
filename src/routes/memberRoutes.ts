@@ -57,8 +57,18 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const [wallets, ordersAgg, directCount, teamSize, latestSalary, recentEntries, recentTopups, myReferral] =
-    await Promise.all([
+  const [
+    wallets,
+    ordersAgg,
+    directCount,
+    teamSize,
+    latestSalary,
+    recentEntries,
+    recentTopups,
+    myReferral,
+    vipMembership,
+    diamondMembership,
+  ] = await Promise.all([
       prisma.wallet.findMany({ where: { userId } }),
       prisma.packageOrder.aggregate({
         where: { userId, status: 'CONFIRMED' },
@@ -89,6 +99,14 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
           },
         },
       }),
+      prisma.vipMembership.findFirst({
+        where: { userId, status: 'QUALIFIED' },
+        orderBy: { vipLevel: 'desc' },
+      }),
+      prisma.diamondMembership.findFirst({
+        where: { userId, status: 'QUALIFIED' },
+        orderBy: { createdAt: 'desc' },
+      }),
     ]);
 
   const mainWallet = wallets.find((w) => w.walletType === 'MAIN');
@@ -103,6 +121,8 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
       directLegsCount: directCount,
       totalTeamSize: teamSize,
       qualifiedDailySalaryUsdt: Number(latestSalary?.dailySalary ?? 0),
+      vipLevel: vipMembership?.vipLevel ?? 0,
+      diamondTier: diamondMembership?.diamondTier ?? null,
       sponsoredBy: myReferral?.sponsor
         ? {
             memberCode: myReferral.sponsor.memberCode,
@@ -331,6 +351,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
         grossAmount: Number(r.grossAmount),
         netMainAmount: Number(r.netMainAmount),
         isSimulated: r.isSimulated,
+        metadata: r.metadata ?? null,
         createdAt: r.createdAt.toISOString(),
       })),
       totalEarnedUsdt,
