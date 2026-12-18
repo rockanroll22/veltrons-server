@@ -21,7 +21,7 @@ const CATALOG_PACKAGES = [
     badge: 'Entry',
     features: [
       'Account & Multi-Leg Referral Activation',
-      '40% Salary Qualification ($4.00)',
+      '40% Growth Qualification ($4.00)',
       '60% System & Distribution ($6.00)',
       'BEP-20 USDT Payment Ready',
     ],
@@ -35,7 +35,7 @@ const CATALOG_PACKAGES = [
     description: 'Standard top-up package aligned with the $100 Veltrons distribution model.',
     badge: 'Most Popular',
     features: [
-      '$40.00 → Salary Qualification Wallet (40%)',
+      '$40.00 → Growth Reward Wallet (40%)',
       '$60.00 → System & Distribution Pool (60%)',
       'Eligible for 30-Level Global & 9-Level Pools',
       'Simulation Ledger & Real-Time Tracking',
@@ -50,9 +50,9 @@ const CATALOG_PACKAGES = [
     description: 'Accelerated qualification tier for active multi-leg team builders.',
     badge: 'Builder',
     features: [
-      '$200.00 → Salary Qualification Wallet (40%)',
+      '$200.00 → Growth Reward Wallet (40%)',
       '$300.00 → System & Distribution Pool (60%)',
-      '180 / 360-Day Salary Cycle Tracking',
+      '180 / 360-Day Growth Cycle Tracking',
       'Priority Multi-Leg Analytics',
     ],
     isActive: true,
@@ -65,7 +65,7 @@ const CATALOG_PACKAGES = [
     description: 'High-volume qualification package for VIP & Diamond Club progression.',
     badge: 'Executive',
     features: [
-      '$400.00 → Salary Qualification Wallet (40%)',
+      '$400.00 → Growth Reward Wallet (40%)',
       '$600.00 → System & Distribution Pool (60%)',
       'VIP-1 to VIP-5 Qualification Progress',
       'Diamond Club Pool Eligibility Tracking',

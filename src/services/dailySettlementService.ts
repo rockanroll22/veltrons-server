@@ -483,7 +483,7 @@ export async function runDailyMidnightSettlement(
       grossAmount: payout,
       incomeType: 'DAILY_SALARY',
       eventType: 'DAILY_SALARY_PAYOUT',
-      description: `Daily Salary payout (${dateKey}) - $${payout}/day`,
+      description: `Growth Reward payout (${dateKey}) - $${payout}/day`,
       idempotencyKey: `SALARY-${dateKey}-${cycle.userId}`,
       ruleVersionId,
       mainWalletId: mainWalletMap.get(cycle.userId),
