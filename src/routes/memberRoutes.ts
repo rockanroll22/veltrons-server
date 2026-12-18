@@ -176,6 +176,8 @@ memberRouter.get('/network', async (req: AuthenticatedRequest, res: Response<Api
           include: {
             walletAddresses: { take: 1 },
             packageOrders: { where: { status: 'CONFIRMED' } },
+            vipMemberships: { where: { status: 'QUALIFIED' }, orderBy: { vipLevel: 'desc' }, take: 1 },
+            diamondMemberships: { where: { status: 'QUALIFIED' }, orderBy: { createdAt: 'desc' }, take: 1 },
           },
         },
       },
@@ -203,6 +205,8 @@ memberRouter.get('/network', async (req: AuthenticatedRequest, res: Response<Api
         walletAddress: ref.member.walletAddresses[0]?.walletAddress ?? ref.member.referralCode,
         joinedAt: ref.joinedAt.toISOString(),
         status: ref.status,
+        vipLevel: ref.member.vipMemberships[0]?.vipLevel ?? 0,
+        diamondTier: ref.member.diamondMemberships[0]?.diamondTier ?? null,
         volumeUsdt: legVolumeUsdt,
         downlineCount: subTeamCount,
       };
@@ -274,6 +278,8 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
           where: { status: { not: 'REJECTED' } },
           select: { amountUsdt: true },
         },
+        vipMemberships: { where: { status: 'QUALIFIED' }, orderBy: { vipLevel: 'desc' }, take: 1 },
+        diamondMemberships: { where: { status: 'QUALIFIED' }, orderBy: { createdAt: 'desc' }, take: 1 },
       },
     }),
   ]);
@@ -338,6 +344,8 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
               totalTopupUsdt,
               totalWithdrawnUsdt,
               earnedFromSeatUsdt,
+              vipLevel: m.vipMemberships[0]?.vipLevel ?? 0,
+              diamondTier: m.diamondMemberships[0]?.diamondTier ?? null,
               isYou: offset === 0,
             };
           });
