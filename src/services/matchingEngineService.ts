@@ -173,6 +173,36 @@ export interface SettleMatchingPoolParams {
 
 const MATCHING_LAST_SETTLED_KEY = 'matching_last_settled_at';
 
+export const MAX_MATCHING_TREE_DEPTH = 20;
+
+/**
+ * Computes total fresh business volume in a leg starting at rootId (depth = 1),
+ * strictly capped at maxDepth levels below the owning user (default: 20 levels).
+ */
+export function computeSubtreeVolumeWithinDepth(
+  rootId: string,
+  childrenMap: Map<string, string[]>,
+  freshMemberVolume: Map<string, number>,
+  maxDepth = MAX_MATCHING_TREE_DEPTH
+): number {
+  if (maxDepth <= 0) return 0;
+
+  let sum = 0;
+  const queue: { id: string; depth: number }[] = [{ id: rootId, depth: 1 }];
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur.id)) continue;
+    visited.add(cur.id);
+    sum = round2(sum + (freshMemberVolume.get(cur.id) ?? 0));
+    if (cur.depth >= maxDepth) continue;
+    for (const childId of childrenMap.get(cur.id) ?? []) {
+      queue.push({ id: childId, depth: cur.depth + 1 });
+    }
+  }
+  return sum;
+}
+
 /**
  * Settles the daily MATCHING_POOL using per-leg Sequential Carry-Forward Matching
  * and a $1.00 maximum payout per Matching Point.
@@ -231,25 +261,23 @@ export async function settleSequentialMatchingPool(
     );
   }
 
-  // Compute total subtree fresh volume starting at any legRootId (memoized)
+  // Compute total subtree fresh volume starting at any legRootId, capped at 20 tree levels (memoized)
   const subtreeFreshCache = new Map<string, number>();
-  const getSubtreeFreshVolume = (rootId: string): number => {
-    const cached = subtreeFreshCache.get(rootId);
+  const getSubtreeFreshVolume = (
+    rootId: string,
+    maxDepth = MAX_MATCHING_TREE_DEPTH
+  ): number => {
+    const cacheKey = `${rootId}:${maxDepth}`;
+    const cached = subtreeFreshCache.get(cacheKey);
     if (cached !== undefined) return cached;
 
-    let sum = 0;
-    const queue = [rootId];
-    const visited = new Set<string>();
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      if (visited.has(cur)) continue;
-      visited.add(cur);
-      sum = round2(sum + (freshMemberVolume.get(cur) ?? 0));
-      for (const childId of childrenMap.get(cur) ?? []) {
-        queue.push(childId);
-      }
-    }
-    subtreeFreshCache.set(rootId, sum);
+    const sum = computeSubtreeVolumeWithinDepth(
+      rootId,
+      childrenMap,
+      freshMemberVolume,
+      maxDepth
+    );
+    subtreeFreshCache.set(cacheKey, sum);
     return sum;
   };
 
