@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { acquireUserTransactionLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import { requireUserType, type AuthenticatedRequest } from '../middleware/rbacMiddleware';
+import { emitAdminUpdate, emitUserUpdate, emitUsersUpdate } from '../lib/realtime';
 import { verifyBscUsdtTransaction } from '../services/bscVerificationService';
 import {
   ensureSystemPoolWallets,
@@ -779,6 +780,30 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
         finalStatus = held.status;
       }
     }
+
+    // Emit realtime updates to user, uplines (reinvest commissions), and admins
+    emitUserUpdate(req.actorId!, 'withdrawal:updated', {
+      id: created.id,
+      status: finalStatus,
+      amountUsdt: preview.requestedUsdt,
+      netPayoutUsdt: preview.netPayoutUsdt,
+      reinvestUsdt: preview.reinvestUsdt,
+    });
+    if (preview.reinvestUsdt > 0) {
+      const ancestors = await prisma.memberClosure.findMany({
+        where: { descendantId: req.actorId! },
+        select: { ancestorId: true },
+      });
+      emitUsersUpdate(
+        [req.actorId!, ...ancestors.map((a) => a.ancestorId)],
+        'income:credited',
+        { source: 'WITHDRAWAL_REINVEST', amountUsdt: preview.reinvestUsdt }
+      );
+    }
+    emitAdminUpdate('dashboard:refresh', {
+      reason: 'WITHDRAWAL_CREATED',
+      withdrawalId: created.id,
+    });
 
     res.json({
       success: true,

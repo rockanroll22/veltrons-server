@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { acquireUserTransactionLock } from '../lib/dbLock';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
+import { emitAdminUpdate, emitUserUpdate, emitUsersUpdate } from '../lib/realtime';
 import type { BodhDynamicRuleConfig } from '../types/rules';
 import {
   applyDailyCapAndExcess,
@@ -437,7 +438,7 @@ export async function processSimulatedTopup(params: {
     };
   }
 
-  return prisma.$transaction(async (tx) => {
+  const txResult = await prisma.$transaction(async (tx) => {
     let newlyRegisteredSession: {
       token: string;
       userId: string;
@@ -776,6 +777,24 @@ export async function processSimulatedTopup(params: {
       },
     });
 
+    const affectedRows = await tx.incomeRecord.findMany({
+      where: {
+        createdAt: { gte: new Date(Date.now() - 15_000) },
+      },
+      select: { userId: true },
+    });
+    const ancestorRows = await tx.memberClosure.findMany({
+      where: { descendantId: params.userId },
+      select: { ancestorId: true },
+    });
+    const notifiedUserIds = Array.from(
+      new Set([
+        params.userId,
+        ...affectedRows.map((r) => r.userId),
+        ...ancestorRows.map((r) => r.ancestorId),
+      ])
+    );
+
     return {
       orderNumber,
       amountUsdt: params.amountUsdt,
@@ -786,6 +805,28 @@ export async function processSimulatedTopup(params: {
       globalTeamPaid: Math.round((globalTeamPaid + claimedUsdt) * 100) / 100,
       isSimulated: config.simulationOnly,
       ...(newlyRegisteredSession ? { session: newlyRegisteredSession } : {}),
+      _notifiedUserIds: notifiedUserIds,
+      _depositorId: params.userId,
     };
   }, { maxWait: 10000, timeout: 30000 });
+
+  const { _notifiedUserIds, _depositorId, ...publicResult } = txResult;
+  emitUserUpdate(_depositorId, 'deposit:confirmed', {
+    orderNumber: publicResult.orderNumber,
+    amountUsdt: publicResult.amountUsdt,
+    globalSeatsCredited: publicResult.globalSeatsCredited,
+    globalTeamPaid: publicResult.globalTeamPaid,
+  });
+  emitUsersUpdate(_notifiedUserIds, 'income:credited', {
+    source: 'TOPUP',
+    orderNumber: publicResult.orderNumber,
+    amountUsdt: publicResult.amountUsdt,
+  });
+  emitAdminUpdate('dashboard:refresh', {
+    reason: 'TOPUP',
+    orderNumber: publicResult.orderNumber,
+    amountUsdt: publicResult.amountUsdt,
+  });
+
+  return publicResult;
 }

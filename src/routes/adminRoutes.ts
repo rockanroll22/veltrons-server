@@ -3,6 +3,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
 import { requireUserType, type AuthenticatedRequest } from '../middleware/rbacMiddleware';
+import { emitAdminUpdate, emitUserUpdate } from '../lib/realtime';
 import { ensureUserWallets, postLedgerTransaction } from '../services/ledgerService';
 import { getActiveRuleVersion } from '../services/ruleConfigService';
 import type { ApiResponse } from '../types/common';
@@ -162,6 +163,16 @@ adminRouter.post(
           reviewedAt: new Date(),
         },
       });
+    });
+
+    emitUserUpdate(updated.userId, 'withdrawal:updated', {
+      id: updated.id,
+      status: updated.status,
+    });
+    emitAdminUpdate('dashboard:refresh', {
+      reason: 'WITHDRAWAL_DECISION',
+      withdrawalId: updated.id,
+      status: updated.status,
     });
 
     res.json({

@@ -5,6 +5,7 @@ import { env } from './config/env';
 import { runDailyMidnightSettlement } from './services/dailySettlementService';
 import { syncAllReservedGlobalSeats, syncSalaryCycleDurations } from './services/topupService';
 import { mergeDuplicateWallets } from './services/ledgerService';
+import { initRealtime } from './lib/realtime';
 
 function startMidnightSettlementScheduler() {
   const scheduleNext = () => {
@@ -43,11 +44,7 @@ io = new Server(server, {
   },
 });
 
-io.on('connection', (socket) => {
-  socket.on('disconnect', () => {
-    // Authenticated room cleanup handled in Phase 11
-  });
-});
+initRealtime(io);
 
 server.listen(env.API_PORT, () => {
   console.log(`BODH API listening on port ${env.API_PORT} (${env.NODE_ENV})`);

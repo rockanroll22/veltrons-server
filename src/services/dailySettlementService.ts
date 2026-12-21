@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { isDatabaseConfigured, prisma } from '../lib/prisma';
+import { emitAdminUpdate, emitUsersUpdate } from '../lib/realtime';
 import type { BodhDynamicRuleConfig } from '../types/rules';
 import {
   applyDailyCapAndExcess,
@@ -745,6 +746,27 @@ export async function runDailyMidnightSettlement(
       value: { status: 'COMPLETED', completedAt: now.toISOString() },
       description: `Duplicate cron guard for ${dateKey}`,
     },
+  });
+
+  if (summary.totalDistributedUsdt > 0) {
+    const memberIds = activeMembers.map((m) => m.id);
+    emitUsersUpdate(memberIds, 'settlement:completed', {
+      dateKey,
+      totalDistributedUsdt: summary.totalDistributedUsdt,
+      dailySalaryPaidUsdt,
+      matchingPaidUsdt,
+      vipPaidUsdt,
+      diamondPaidUsdt,
+    });
+    emitUsersUpdate(memberIds, 'income:credited', {
+      source: 'DAILY_SETTLEMENT',
+      dateKey,
+    });
+  }
+  emitAdminUpdate('dashboard:refresh', {
+    reason: 'DAILY_SETTLEMENT',
+    dateKey,
+    totalDistributedUsdt: summary.totalDistributedUsdt,
   });
 
   return summary;
