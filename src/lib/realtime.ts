@@ -17,7 +17,21 @@ export function initRealtime(io: Server): void {
   ioInstance = io;
 
   io.on('connection', (socket: Socket) => {
+    // Per-socket throttle on auth:join (max 10 attempts per 60s)
+    const joinWindow = { count: 0, resetAt: Date.now() + 60_000 };
+
     const joinFromToken = (rawToken: unknown) => {
+      const now = Date.now();
+      if (now >= joinWindow.resetAt) {
+        joinWindow.count = 0;
+        joinWindow.resetAt = now + 60_000;
+      }
+      joinWindow.count += 1;
+      if (joinWindow.count > 10) {
+        socket.emit('auth:error', { code: 'RATE_LIMIT_EXCEEDED' });
+        return;
+      }
+
       if (typeof rawToken !== 'string' || !rawToken.trim()) return;
       try {
         const payload = verifyAuthToken(rawToken.trim());
