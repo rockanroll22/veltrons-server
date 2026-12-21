@@ -85,7 +85,7 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
         where: { wallet: { userId } },
         include: { ledgerTransaction: true, wallet: true },
         orderBy: { createdAt: 'desc' },
-        take: 10,
+        take: 1000,
       }),
       prisma.packageOrder.findMany({
         where: { userId },
