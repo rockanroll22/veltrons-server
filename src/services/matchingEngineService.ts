@@ -115,13 +115,13 @@ export function calculateSequentialLegMatching(
 }
 
 /**
- * Computes Matching Point payout value capped at $1.00/point (default).
+ * Computes Matching Point payout value capped at $0.50/point (default).
  * Any unpaid pool balance remains in MATCHING_POOL for future settlements.
  */
 export function calculateMatchingPointValue(
   poolBalanceUsdt: number,
   totalEligiblePoints: number,
-  maxPointValueUsdt = 1.0
+  maxPointValueUsdt = 0.5
 ): MatchingPoolDistribution {
   const cleanPool = round2(Math.max(0, poolBalanceUsdt));
   const cleanPoints = round2(Math.max(0, totalEligiblePoints));
@@ -322,7 +322,7 @@ export async function settleSequentialMatchingPool(
     }
   }
 
-  const dist = calculateMatchingPointValue(matchingPoolBal, totalEligiblePoints, 1.0);
+  const dist = calculateMatchingPointValue(matchingPoolBal, totalEligiblePoints, 0.5);
 
   let matchingMembersPaid = 0;
   let matchingPaidUsdt = 0;

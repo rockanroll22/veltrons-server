@@ -69,6 +69,7 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
     myReferral,
     vipMembership,
     diamondMembership,
+    firstConfirmedOrder,
   ] = await Promise.all([
       prisma.wallet.findMany({ where: { userId } }),
       prisma.packageOrder.aggregate({
@@ -108,10 +109,20 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
         where: { userId, status: 'QUALIFIED' },
         orderBy: { createdAt: 'desc' },
       }),
+      prisma.packageOrder.findFirst({
+        where: { userId, status: 'CONFIRMED' },
+        orderBy: { confirmedAt: 'asc' },
+        select: { confirmedAt: true, createdAt: true },
+      }),
     ]);
 
   const mainWallet = wallets.find((w) => w.walletType === 'MAIN');
   const salaryWallet = wallets.find((w) => w.walletType === 'SALARY_QUALIFICATION');
+  const firstActivatedDate =
+    firstConfirmedOrder?.confirmedAt ?? firstConfirmedOrder?.createdAt ?? null;
+  const activeDayNumber = firstActivatedDate
+    ? Math.max(1, Math.floor((Date.now() - firstActivatedDate.getTime()) / 86_400_000) + 1)
+    : 1;
 
   res.json({
     success: true,
@@ -124,6 +135,8 @@ memberRouter.get('/overview', async (req: AuthenticatedRequest, res: Response<Ap
       qualifiedDailySalaryUsdt: Number(latestSalary?.dailySalary ?? 0),
       vipLevel: vipMembership?.vipLevel ?? 0,
       diamondTier: diamondMembership?.diamondTier ?? null,
+      activatedAt: firstActivatedDate ? firstActivatedDate.toISOString() : null,
+      activeDayNumber,
       sponsoredBy: myReferral?.sponsor
         ? {
             memberCode: myReferral.sponsor.memberCode,
@@ -252,11 +265,11 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const [records, globalTeamRecords, activeMembers] = await Promise.all([
+  const [records, globalTeamRecords, activeMembers, matchingLegRows] = await Promise.all([
     prisma.incomeRecord.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
-      take: 100,
+      take: 250,
     }),
     prisma.incomeRecord.findMany({
       where: { userId, incomeType: 'GLOBAL_TEAM' },
@@ -282,6 +295,11 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
         vipMemberships: { where: { status: 'QUALIFIED' }, orderBy: { vipLevel: 'desc' }, take: 1 },
         diamondMemberships: { where: { status: 'QUALIFIED' }, orderBy: { createdAt: 'desc' }, take: 1 },
       },
+    }),
+    prisma.matchingLegBalance.findMany({
+      where: { userId },
+      include: { legUser: { select: { memberCode: true } } },
+      orderBy: { carryForwardUsdt: 'desc' },
     }),
   ]);
 
@@ -365,6 +383,13 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
       })),
       totalEarnedUsdt,
       globalSeats,
+      matchingLegs: matchingLegRows.map((row) => ({
+        legUserId: row.legUserId,
+        memberCode: row.legUser?.memberCode ?? 'MEMBER',
+        carryForwardUsdt: Number(row.carryForwardUsdt ?? 0),
+        lastSettledDateKey: row.lastSettledDateKey ?? null,
+      })),
+      maxMatchingPointValueUsdt: 0.5,
       globalConfig: activeRule.config.globalTeam,
       levelConfig: activeRule.config.levelIncome,
       salarySlabs: activeRule.config.salaryCycle.slabs,
