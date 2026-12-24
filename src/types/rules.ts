@@ -238,18 +238,18 @@ export const DEFAULT_BODH_RULE_CONFIG: BodhDynamicRuleConfig = {
     ],
   },
   vipClub: [
-    { level: 1, name: 'VIP-1', requiredAchievers: 5, eachAchieverSalaryUsdt: 10, differentLegs: 5, maxDailyUsdt: 50, totalRewardUsdt: 400 },
+    { level: 1, name: 'VIP-1', requiredAchievers: 5, eachAchieverSalaryUsdt: 10, differentLegs: 5, maxDailyUsdt: 50, totalRewardUsdt: 500 },
     { level: 2, name: 'VIP-2', requiredAchievers: 5, eachAchieverSalaryUsdt: 50, differentLegs: 5, maxDailyUsdt: 100, totalRewardUsdt: 1500 },
     { level: 3, name: 'VIP-3', requiredAchievers: 5, eachAchieverSalaryUsdt: 150, differentLegs: 5, maxDailyUsdt: 200, totalRewardUsdt: 5000 },
     { level: 4, name: 'VIP-4', requiredAchievers: 5, eachAchieverSalaryUsdt: 300, differentLegs: 5, maxDailyUsdt: 500, totalRewardUsdt: 25000 },
-    { level: 5, name: 'VIP-5', requiredAchievers: 5, eachAchieverSalaryUsdt: 500, differentLegs: 5, maxDailyUsdt: 1000, totalRewardUsdt: 50000 },
+    { level: 5, name: 'VIP-5', requiredAchievers: 5, eachAchieverSalaryUsdt: 500, differentLegs: 5, maxDailyUsdt: 2000, totalRewardUsdt: 50000 },
   ],
   diamondClub: {
     closedLoopFallback: true,
     tiers: [
-      { tier: 'DIAMOND', name: 'Diamond', directVip5Required: 3, differentLegs: 3, poolAllocationPct: 4, maxDailyMainWalletUsdt: 2000 },
-      { tier: 'DOUBLE_DIAMOND', name: 'Double Diamond', directVip5Required: 4, differentLegs: 4, poolAllocationPct: 2.5, maxDailyMainWalletUsdt: 3000 },
-      { tier: 'TRIPLE_DIAMOND', name: 'Triple Diamond', directVip5Required: 5, differentLegs: 5, poolAllocationPct: 1, maxDailyMainWalletUsdt: 4000 },
+      { tier: 'DIAMOND', name: 'Diamond', directVip5Required: 3, differentLegs: 3, poolAllocationPct: 4, maxDailyMainWalletUsdt: 3000 },
+      { tier: 'DOUBLE_DIAMOND', name: 'Double Diamond', directVip5Required: 4, differentLegs: 4, poolAllocationPct: 2.5, maxDailyMainWalletUsdt: 4000 },
+      { tier: 'TRIPLE_DIAMOND', name: 'Veltron King', directVip5Required: 5, differentLegs: 5, poolAllocationPct: 1, maxDailyMainWalletUsdt: 5000 },
     ],
   },
 };
