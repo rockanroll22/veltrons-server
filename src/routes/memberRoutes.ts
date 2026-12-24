@@ -15,6 +15,10 @@ import { calculateWithdrawalPreview } from '../services/rewardCalculatorService'
 import { getActiveRuleVersion } from '../services/ruleConfigService';
 import { distributeInstantTeamIncome, processSimulatedTopup } from '../services/topupService';
 import { executeHotWalletPayout, getTreasuryConfig } from '../services/treasuryService';
+import {
+  computeSubtreeVolumeWithinDepth,
+  MAX_MATCHING_TREE_DEPTH,
+} from '../services/matchingEngineService';
 import type { ApiResponse } from '../types/common';
 
 export const memberRouter = Router();
@@ -265,7 +269,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
     return;
   }
 
-  const [records, globalTeamRecords, activeMembers, matchingLegRows] = await Promise.all([
+  const [records, globalTeamRecords, activeMembers, matchingLegRows, allReferrals] = await Promise.all([
     prisma.incomeRecord.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
@@ -300,6 +304,9 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
       where: { userId },
       include: { legUser: { select: { memberCode: true } } },
       orderBy: { carryForwardUsdt: 'desc' },
+    }),
+    prisma.referral.findMany({
+      select: { userId: true, sponsorId: true },
     }),
   ]);
 
@@ -369,6 +376,48 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
             };
           });
 
+  // Build tree & member volume maps to compute real 20-level volume per direct leg
+  const childrenMap = new Map<string, string[]>();
+  for (const ref of allReferrals) {
+    if (!ref.sponsorId) continue;
+    const arr = childrenMap.get(ref.sponsorId) ?? [];
+    arr.push(ref.userId);
+    childrenMap.set(ref.sponsorId, arr);
+  }
+  const memberVolMap = new Map<string, number>();
+  const memberCodeMap = new Map<string, string>();
+  for (const m of activeMembers) {
+    memberCodeMap.set(m.id, m.memberCode);
+    const totalTopup = m.packageOrders.reduce((sum, o) => sum + Number(o.amountUsdt), 0);
+    memberVolMap.set(m.id, Math.round((totalTopup + Number.EPSILON) * 100) / 100);
+  }
+  const myDirectLegIds = Array.from(
+    new Set([...(childrenMap.get(userId) ?? []), ...matchingLegRows.map((r) => r.legUserId)])
+  );
+  const legById = new Map(matchingLegRows.map((r) => [r.legUserId, r]));
+  const computedMatchingLegs = myDirectLegIds
+    .map((legId) => {
+      const row = legById.get(legId);
+      const vol20 = computeSubtreeVolumeWithinDepth(
+        legId,
+        childrenMap,
+        memberVolMap,
+        MAX_MATCHING_TREE_DEPTH
+      );
+      return {
+        legUserId: legId,
+        memberCode: row?.legUser?.memberCode ?? memberCodeMap.get(legId) ?? 'MEMBER',
+        carryForwardUsdt: Number(row?.carryForwardUsdt ?? 0),
+        lastSettledDateKey: row?.lastSettledDateKey ?? null,
+        teamVolume20Usdt: vol20,
+        isPowerLeg: false,
+      };
+    })
+    .sort((a, b) => b.teamVolume20Usdt - a.teamVolume20Usdt || b.carryForwardUsdt - a.carryForwardUsdt);
+  if (computedMatchingLegs.length > 0 && (computedMatchingLegs[0].teamVolume20Usdt > 0 || computedMatchingLegs[0].carryForwardUsdt > 0)) {
+    computedMatchingLegs[0].isPowerLeg = true;
+  }
+
   res.json({
     success: true,
     data: {
@@ -383,12 +432,7 @@ memberRouter.get('/earnings', async (req: AuthenticatedRequest, res: Response<Ap
       })),
       totalEarnedUsdt,
       globalSeats,
-      matchingLegs: matchingLegRows.map((row) => ({
-        legUserId: row.legUserId,
-        memberCode: row.legUser?.memberCode ?? 'MEMBER',
-        carryForwardUsdt: Number(row.carryForwardUsdt ?? 0),
-        lastSettledDateKey: row.lastSettledDateKey ?? null,
-      })),
+      matchingLegs: computedMatchingLegs,
       maxMatchingPointValueUsdt: 0.5,
       globalConfig: activeRule.config.globalTeam,
       levelConfig: activeRule.config.levelIncome,
