@@ -584,6 +584,16 @@ export async function processSimulatedTopup(params: {
           throw new Error('Invalid sponsor wallet address or referral ID. Please check and try again.');
         }
 
+        // Block referrals from unactivated sponsors (must have at least 1 confirmed package)
+        const sponsorActiveOrders = await tx.packageOrder.count({
+          where: { userId: sponsor.id, status: 'CONFIRMED' },
+        });
+        if (sponsorActiveOrders === 0) {
+          throw new Error(
+            'This referral link is not active yet. The sponsor must activate their ID with $10+ USDT first.'
+          );
+        }
+
         await tx.referral.create({
           data: { userId: params.userId, sponsorId: sponsor.id, status: 'ACTIVE' },
         });
