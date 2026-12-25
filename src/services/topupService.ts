@@ -15,6 +15,7 @@ import {
 } from './ledgerService';
 import { getActiveRuleVersion } from './ruleConfigService';
 import { signAuthToken } from './jwtService';
+import { escapeHtml, maskWallet, sendAdminAlert, sendChannelPost } from './telegramService';
 
 /**
  * Distributes instant L1-L9 Level Income and Global Team (15 Up + 15 Down)
@@ -837,6 +838,30 @@ export async function processSimulatedTopup(params: {
     orderNumber: publicResult.orderNumber,
     amountUsdt: publicResult.amountUsdt,
   });
+
+  const modeTag = publicResult.isSimulated ? ' [SIM]' : '';
+  sendAdminAlert(
+    [
+      `<b>New Deposit / Activation${modeTag}</b>`,
+      `• Order: <code>${escapeHtml(publicResult.orderNumber)}</code>`,
+      `• Amount: <b>$${publicResult.amountUsdt.toFixed(2)} USDT</b>`,
+      `• Wallet: <code>${escapeHtml(maskWallet(params.walletAddress))}</code>`,
+      `• Level Payouts: ${publicResult.levelCommissionsPosted} | Global Seats: ${publicResult.globalSeatsCredited} ($${publicResult.globalTeamPaid.toFixed(2)})`,
+      params.txHash ? `• TxHash: <code>${escapeHtml(params.txHash.slice(0, 14))}...${escapeHtml(params.txHash.slice(-6))}</code>` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+  );
+  if (!publicResult.isSimulated) {
+    sendChannelPost(
+      [
+        '<b>New Package Activated on Veltrons</b>',
+        `• Amount: <b>$${publicResult.amountUsdt.toFixed(2)} USDT</b>`,
+        `• Global Team Seats Paid: <b>${publicResult.globalSeatsCredited}</b>`,
+        'Join now: https://veltrons.io/app',
+      ].join('\n')
+    );
+  }
 
   return publicResult;
 }

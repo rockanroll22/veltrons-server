@@ -18,6 +18,10 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => (v !== undefined ? v === 'true' : process.env.NODE_ENV === 'production')),
+  TELEGRAM_BOT_TOKEN: z.string().optional().default(''),
+  TELEGRAM_ADMIN_CHAT_ID: z.string().optional().default(''),
+  TELEGRAM_CHANNEL_ID: z.string().optional().default(''),
+  TELEGRAM_SUPPORT_CHAT_ID: z.string().optional().default(''),
 });
 
 export const env = envSchema.parse(process.env);

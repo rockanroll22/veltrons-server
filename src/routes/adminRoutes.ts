@@ -6,6 +6,7 @@ import { requireUserType, type AuthenticatedRequest } from '../middleware/rbacMi
 import { emitAdminUpdate, emitUserUpdate } from '../lib/realtime';
 import { ensureUserWallets, postLedgerTransaction } from '../services/ledgerService';
 import { getActiveRuleVersion } from '../services/ruleConfigService';
+import { escapeHtml, sendAdminAlert } from '../services/telegramService';
 import type { ApiResponse } from '../types/common';
 
 export const adminRouter = Router();
@@ -174,6 +175,18 @@ adminRouter.post(
       withdrawalId: updated.id,
       status: updated.status,
     });
+
+    sendAdminAlert(
+      [
+        `<b>Admin Withdrawal ${escapeHtml(updated.status)}</b>`,
+        `• Request ID: <code>${escapeHtml(updated.id)}</code>`,
+        `• Amount: <b>$${Number(updated.amountUsdt).toFixed(2)} USDT</b>`,
+        `• Decision By: ${escapeHtml(req.actorEmail ?? 'Admin')}`,
+        parsed.data.txHash ? `• TxHash: <code>${escapeHtml(parsed.data.txHash.slice(0, 14))}...${escapeHtml(parsed.data.txHash.slice(-6))}</code>` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
 
     res.json({
       success: true,

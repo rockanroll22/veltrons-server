@@ -6,6 +6,7 @@ import { runDailyMidnightSettlement } from './services/dailySettlementService';
 import { syncAllReservedGlobalSeats, syncSalaryCycleDurations } from './services/topupService';
 import { mergeDuplicateWallets } from './services/ledgerService';
 import { initRealtime } from './lib/realtime';
+import { startTelegramBot } from './services/telegramBotService';
 
 function startMidnightSettlementScheduler() {
   const scheduleNext = () => {
@@ -75,4 +76,5 @@ server.listen(env.API_PORT, () => {
   } else {
     console.log('[Cron] Local scheduler disabled (set CRON_ENABLED=true to enable)');
   }
+  startTelegramBot();
 });

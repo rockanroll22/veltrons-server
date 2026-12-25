@@ -13,6 +13,7 @@ import {
 } from './ledgerService';
 import { getActiveRuleVersion } from './ruleConfigService';
 import { settleSequentialMatchingPool } from './matchingEngineService';
+import { escapeHtml, sendAdminAlert, sendChannelPost } from './telegramService';
 
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -768,6 +769,30 @@ export async function runDailyMidnightSettlement(
     dateKey,
     totalDistributedUsdt: summary.totalDistributedUsdt,
   });
+
+  const simTag = summary.isSimulated ? ' [SIM]' : '';
+  sendAdminAlert(
+    [
+      `<b>12:00 AM Daily Settlement Complete${simTag}</b>`,
+      `• Date: <code>${escapeHtml(dateKey)}</code>`,
+      `• Total Distributed: <b>$${summary.totalDistributedUsdt.toFixed(2)} USDT</b>`,
+      `• Growth Reward: $${dailySalaryPaidUsdt.toFixed(2)} (${dailySalaryMembersPaid} users)`,
+      `• Matching (20L): $${matchingPaidUsdt.toFixed(2)} (${matchingMembersPaid} users)`,
+      `• VIP Pool: $${vipPaidUsdt.toFixed(2)} (${vipMembersPaid} users)`,
+      `• Diamond / King: $${diamondPaidUsdt.toFixed(2)} (${diamondMembersPaid} users)`,
+    ].join('\n')
+  );
+  if (!summary.isSimulated && summary.totalDistributedUsdt > 0) {
+    sendChannelPost(
+      [
+        `<b>Daily Rewards Distributed (${escapeHtml(dateKey)})</b>`,
+        `• Total Paid Out: <b>$${summary.totalDistributedUsdt.toFixed(2)} USDT</b>`,
+        `• Growth Reward: <b>$${dailySalaryPaidUsdt.toFixed(2)}</b>`,
+        `• Matching Pool: <b>$${matchingPaidUsdt.toFixed(2)}</b>`,
+        `• VIP &amp; Diamond Pools: <b>$${(vipPaidUsdt + diamondPaidUsdt).toFixed(2)}</b>`,
+      ].join('\n')
+    );
+  }
 
   return summary;
 }

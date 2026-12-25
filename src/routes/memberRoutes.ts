@@ -19,6 +19,7 @@ import {
   computeSubtreeVolumeWithinDepth,
   MAX_MATCHING_TREE_DEPTH,
 } from '../services/matchingEngineService';
+import { escapeHtml, maskWallet, sendAdminAlert } from '../services/telegramService';
 import type { ApiResponse } from '../types/common';
 
 export const memberRouter = Router();
@@ -873,6 +874,23 @@ memberRouter.post('/withdrawals', async (req: AuthenticatedRequest, res: Respons
       reason: 'WITHDRAWAL_CREATED',
       withdrawalId: created.id,
     });
+
+    const isUrgent = finalStatus === 'UNDER_REVIEW';
+    sendAdminAlert(
+      [
+        isUrgent
+          ? '<b>URGENT: Withdrawal UNDER_REVIEW</b>'
+          : '<b>Withdrawal Request Processed</b>',
+        `• Request ID: <code>${escapeHtml(created.id)}</code>`,
+        `• Requested: <b>$${preview.requestedUsdt.toFixed(2)} USDT</b>`,
+        `• Net Payout: <b>$${preview.netPayoutUsdt.toFixed(2)} USDT</b> | Reinvest: $${preview.reinvestUsdt.toFixed(2)}`,
+        `• To Wallet: <code>${escapeHtml(maskWallet(created.destinationWallet))}</code>`,
+        `• Status: <b>${escapeHtml(finalStatus)}</b>`,
+        finalTxHash ? `• TxHash: <code>${escapeHtml(finalTxHash.slice(0, 14))}...${escapeHtml(finalTxHash.slice(-6))}</code>` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
 
     res.json({
       success: true,
