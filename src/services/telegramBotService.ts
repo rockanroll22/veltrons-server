@@ -501,21 +501,28 @@ async function handleIncomingMessage(msg: TelegramMessage): Promise<void> {
 
   const supportChatId = getSupportChatId();
   const chatIdStr = String(msg.chat.id);
+  const rawText = (msg.text ?? '').trim();
+  const [rawCommand, ...args] = rawText.split(/\s+/);
+  const command = rawCommand.startsWith('/')
+    ? rawCommand.split('@')[0].toLowerCase()
+    : '';
 
-  // Admin replies inside Support Group route back to the user
+  // Inside Support/Admin Group: route replies to tickets, and allow quick /status or /plan checks
   if (supportChatId && chatIdStr === supportChatId) {
+    if (command === '/status') {
+      await handleStatusLookup(msg.chat.id, args[0]);
+      return;
+    }
+    if (command === '/plan') {
+      await sendTelegramDirectMessage(msg.chat.id, getBusinessPlanSummary());
+      return;
+    }
     await handleAdminGroupReply(msg);
     return;
   }
 
   // Only respond to commands/tickets in private DMs
   if (msg.chat.type !== 'private') return;
-
-  const rawText = (msg.text ?? '').trim();
-  const [rawCommand, ...args] = rawText.split(/\s+/);
-  const command = rawCommand.startsWith('/')
-    ? rawCommand.split('@')[0].toLowerCase()
-    : '';
 
   if (command === '/start' || command === '/menu' || command === '/help') {
     userCategoryState.delete(msg.chat.id);
